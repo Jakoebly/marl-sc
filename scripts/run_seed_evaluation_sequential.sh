@@ -184,7 +184,7 @@ echo "EVAL_SEED=${EVAL_SEED}"
 # and activate the virtual environment based on the cluster
 if [ "$CLUSTER" == "lrz" ]; then
     PROJECT_ROOT="/dss/dsshome1/07/go56luf2/projects/marl-sc"
-    module load miniforge3/24.3.0-0
+    module load miniforge3/26.1.1-3
     cd "$PROJECT_ROOT"
     source activate ~/projects/marl-sc/.venv
 elif [ "$CLUSTER" == "mit-jakobeh" ]; then
