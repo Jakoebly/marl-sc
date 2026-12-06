@@ -1,0 +1,64 @@
+# Phase 2 sharing control for CombinedHetero (2026-12-06). Exact copy of the algorithm config of the
+# locked separate-policy config of P2_MAPPO_noPS_CombinedHetero (seed-evaluation folder 03_trainable_d138f03f_89),
+# with only parameter_sharing switched from false to true. Against P2_MAPPO_noPS_CombinedHetero it
+# measures the cost of sharing one policy; against P2_MAPPO_PS_CombinedHetero it measures the effect
+# of the separate-policy settings (network sizes, clipping and tuned values).
+algorithm:
+  name: mappo
+  shared:
+    num_iterations: 300
+    checkpoint_freq: 100
+    batch_size: 16000
+    num_epochs: 3
+    num_minibatches: 1
+    learning_rate: 7.250861453399082e-05
+    num_env_runners: 2
+    num_envs_per_env_runner: 10
+    num_cpus_per_env_runner: 1
+    eval_interval: 5
+    num_eval_episodes: 20
+    evaluation_parallel_to_training: false
+  algorithm_specific:
+    use_gae: true
+    lam: 0.9
+    gamma: 0.99
+    use_kl_loss: true
+    grad_clip: 5.0
+    entropy_coeff: 0.013681393554364246
+    vf_loss_coeff: 1.008226137895895
+    clip_param: 0.2
+    vf_clip_param: 2176.35263012551
+    logstd_init: -1.4694452736547994
+    logstd_floor: -1.7011352215893683
+    obs_normalization: meanstd_custom
+    parameter_sharing: true
+    hysteretic_beta: null
+    reward_decomposition: false
+    warmstart_weights_path: null
+    actor_obs_type: local
+    critic_obs_type: global
+    networks:
+      shared_layers: null
+      actor:
+        type: mlp
+        config:
+          hidden_sizes:
+          - 512
+          - 512
+          activation: relu
+          output_activation: null
+          output_activation_mu: null
+          output_activation_sigma: null
+          output_dim: null
+      critic:
+        type: mlp
+        config:
+          hidden_sizes:
+          - 64
+          - 64
+          activation: relu
+          output_activation: null
+          output_activation_mu: null
+          output_activation_sigma: null
+          output_dim: null
+      use_mu_sigma_head: false
