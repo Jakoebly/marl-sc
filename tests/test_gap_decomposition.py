@@ -1,6 +1,7 @@
 """
 Tests for the phase 2 gap decomposition (``src/analysis/utils/gap_decomposition.py``): locked
-config per cell, conversion of summed returns to network returns, and the three paired effects.
+config per cell, conversion of summed returns to network returns, the three paired effects, and
+the sharing control (a single-mode seed evaluation compared with two phase 2 cells).
 """
 
 from pathlib import Path
@@ -9,6 +10,8 @@ import pytest
 import yaml
 
 from src.analysis.utils.gap_decomposition import (
+    SHARING_CONTROL_EFFECTS,
+    SHARING_CONTROL_PREFIXES,
     gap_decomposition,
     load_locked_cell,
     network_return_factor,
@@ -23,6 +26,7 @@ SHARED_OWN = (-420.0, -418.0, -422.0, -421.0, -419.0)    # mean -420
 SEPARATE_OWN = (-425.0, -424.0, -426.0, -427.0, -423.0)  # mean -425
 SHARED_TEAM = (-410.0, -409.0, -411.0, -412.0, -408.0)   # mean -410
 CENTRAL = (-405.0, -403.0, -406.0, -408.0, -403.0)       # mean -405
+CONTROL = (-430.0, -429.0, -431.0, -432.0, -428.0)       # mean -430, separate settings, shared
 
 
 def write_env_config(path: Path, scope: str, team_weight=None, n_warehouses: int = 3) -> Path:
@@ -66,6 +70,25 @@ def make_symmetric_cells(root: Path, variants=("shared_own", "separate_own", "sh
         make_cell(root, "P2_MAPPO_PS_Team_Symmetric", [("01_trainable_d", summed)], scope="team")
     if "central" in variants:
         make_cell(root, "P2_CPPO_Symmetric", [("01_trainable_e", CENTRAL)])
+
+def make_single_mode_cell(root: Path, name: str, returns, scope: str = "agent") -> Path:
+    """
+    Single-mode seed evaluation: one config named like the experiment, its seed runs directly in
+    ``seed_evaluation/<name>_Seed<N>``.
+    """
+
+    seed_dir = root / name / SEED_EVAL_SUBDIR
+    for seed in SEEDS:
+        run_dir = seed_dir / f"{name}_Seed{seed}"
+        run_dir.mkdir(parents=True)
+        write_env_config(run_dir / "env_config.yaml", scope)
+    summary = {"configs": [{
+        "name": name,
+        "mean": sum(returns) / len(returns),
+        "per_seed": [{"seed": seed, "value": value} for seed, value in zip(SEEDS, returns)],
+    }]}
+    (seed_dir / SEED_EVAL_SUMMARY_FILENAME).write_text(yaml.safe_dump(summary))
+    return root / name
 
 
 def test_network_return_factor(tmp_path):
@@ -112,3 +135,31 @@ def test_effects_with_a_missing_cell_are_skipped(tmp_path):
 
     assert set(result["effects"]) == {"own_cost"}
     assert result["effects"]["own_cost"]["delta"] == pytest.approx(10.0)
+
+def test_locked_cell_reads_a_single_mode_seed_evaluation(tmp_path):
+    """A single-mode seed evaluation keeps its seed runs directly in seed_evaluation/."""
+
+    cell = load_locked_cell(make_single_mode_cell(tmp_path, "P2C_SharingControl_Symmetric", CONTROL))
+
+    assert cell["locked_config"] == "P2C_SharingControl_Symmetric" and cell["factor"] == 1.0
+    assert cell["mean"] == pytest.approx(-430.0)
+    assert cell["per_seed"] == pytest.approx(dict(zip(SEEDS, CONTROL)))
+
+def test_sharing_control_splits_the_sharing_effect(tmp_path):
+    """sharing_alone = separate - control and settings = control - shared add up to sharing."""
+
+    make_symmetric_cells(tmp_path)
+    make_single_mode_cell(tmp_path, "P2C_SharingControl_Symmetric", CONTROL)
+    assert "sharing_control" not in paper_cells(tmp_path)["Symmetric"]
+
+    cells = paper_cells(tmp_path, prefixes=SHARING_CONTROL_PREFIXES)
+    assert set(cells["Symmetric"]) == {"separate_own", "sharing_control", "shared_own"}
+
+    effects = gap_decomposition(cells, effects=SHARING_CONTROL_EFFECTS)["Symmetric"]["effects"]
+    sharing = gap_decomposition(paper_cells(tmp_path))["Symmetric"]["effects"]["sharing"]
+    assert set(effects) == {"sharing_alone", "settings"}
+    assert effects["sharing_alone"]["delta"] == pytest.approx(5.0)
+    assert effects["settings"]["delta"] == pytest.approx(-10.0)
+    assert effects["sharing_alone"]["delta"] + effects["settings"]["delta"] == pytest.approx(sharing["delta"])
+    for effect in effects.values():
+        assert effect["p_holm"] >= effect["p_value"] and effect["n"] == len(SEEDS)

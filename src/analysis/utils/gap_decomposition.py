@@ -21,12 +21,21 @@ warehouses counts the team part of the reward once per warehouse. Each value is 
 divided by ``1 + team_weight * (W - 1)`` (W for the team reward, 1 for the agent reward), read from
 the run's saved ``env_config.yaml``, before the cells are compared. The p-values of all effects
 in the table are corrected together with Holm-Bonferroni.
+
+The base configs of the variants differ in settings the tune does not touch (network sizes and
+clipping), so the sharing control re-runs each environment's locked separate-policy config with
+only parameter sharing switched on (``P2C_SharingControl_<Env>``, a single-mode seed evaluation
+on the same seeds). Its two effects split the sharing effect into
+
+    sharing_alone = R(separate_own)    - R(sharing_control)   cost of sharing at identical settings
+    settings      = R(sharing_control) - R(shared_own)        effect of the separate-policy settings
+                                                               on a shared policy
 """
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Dict, Iterable, Mapping, Union
+from typing import Any, Dict, Iterable, Mapping, Tuple, Union
 
 import yaml
 
@@ -39,6 +48,8 @@ __all__ = [
     "EFFECTS",
     "PAPER_ENVS",
     "PAPER_EXPERIMENT_PREFIXES",
+    "SHARING_CONTROL_EFFECTS",
+    "SHARING_CONTROL_PREFIXES",
     "network_return_factor",
     "load_locked_cell",
     "paper_cells",
@@ -62,6 +73,18 @@ PAPER_EXPERIMENT_PREFIXES = {
     "separate_own": "P2_MAPPO_noPS",
     "shared_team": "P2_MAPPO_PS_Team",
     "central": "P2_CPPO",
+}
+
+# Sharing control: the locked separate-policy config with only parameter sharing switched on
+# (configs in config_files/algorithms/paper/sharing_control/), compared with both phase 2 cells
+SHARING_CONTROL_EFFECTS = {
+    "sharing_alone": ("separate_own", "sharing_control"),
+    "settings": ("sharing_control", "shared_own"),
+}
+SHARING_CONTROL_PREFIXES = {
+    "separate_own": "P2_MAPPO_noPS",
+    "sharing_control": "P2C_SharingControl",
+    "shared_own": "P2_MAPPO_PS",
 }
 
 PathLike = Union[str, Path]
@@ -94,7 +117,10 @@ def load_locked_cell(tune_dir: PathLike) -> Dict[str, Any]:
     ``seed_evaluation_summary.yaml``, and converts its per-seed returns to network returns.
 
     Args:
-        tune_dir (PathLike): Tune experiment directory of the cell (contains ``seed_evaluation/``).
+        tune_dir (PathLike): Experiment directory of the cell (contains ``seed_evaluation/``): a
+            tune experiment, whose seed runs sit in one folder per config
+            (``seed_evaluation/<config>/<config>_Seed<N>``), or a single-mode seed evaluation, whose
+            seed runs sit directly in ``seed_evaluation/<name>_Seed<N>``.
 
     Returns:
         cell (Dict[str, Any]): ``locked_config`` (name), ``factor`` (see
@@ -106,8 +132,9 @@ def load_locked_cell(tune_dir: PathLike) -> Dict[str, Any]:
     summary = yaml.safe_load((seed_dir / SEED_EVAL_SUMMARY_FILENAME).read_text(encoding="utf-8"))
     locked = max(summary["configs"], key=lambda config: config["mean"])
 
-    # Read the reward of the locked config from one of its seed runs
-    env_configs = sorted(seed_dir.glob(f"{locked['name']}/*/env_config.yaml"))
+    # Read the reward of the locked config from one of its seed runs (tune or single-mode layout)
+    env_configs = (sorted(seed_dir.glob(f"{locked['name']}/*/env_config.yaml"))
+                   or sorted(seed_dir.glob(f"{locked['name']}_Seed*/env_config.yaml")))
     if not env_configs:
         raise FileNotFoundError(f"No env_config.yaml in the seed runs of {seed_dir / locked['name']}")
     factor = network_return_factor(env_configs[0])
@@ -126,23 +153,28 @@ def load_locked_cell(tune_dir: PathLike) -> Dict[str, Any]:
 def paper_cells(
     root: PathLike = "experiment_outputs/Paper",
     envs: Iterable[str] = PAPER_ENVS,
+    prefixes: Mapping[str, str] = PAPER_EXPERIMENT_PREFIXES,
 ) -> Dict[str, Dict[str, Path]]:
     """
-    Finds the phase 2 cells under ``root`` that already have a seed evaluation summary, named
-    ``P2_MAPPO_PS_<Env>``, ``P2_MAPPO_noPS_<Env>``, ``P2_MAPPO_PS_Team_<Env>`` and ``P2_CPPO_<Env>``.
+    Finds the cells under ``root`` that already have a seed evaluation summary, named
+    ``<prefix>_<Env>``. With the default prefixes these are the phase 2 cells
+    ``P2_MAPPO_PS_<Env>``, ``P2_MAPPO_noPS_<Env>``, ``P2_MAPPO_PS_Team_<Env>`` and ``P2_CPPO_<Env>``;
+    :data:`SHARING_CONTROL_PREFIXES` finds the cells of the sharing control.
 
     Args:
-        root (PathLike): Directory that holds the tune experiments.
+        root (PathLike): Directory that holds the experiments.
         envs (Iterable[str]): Environment names used in the experiment names.
+        prefixes (Mapping[str, str]): ``{variant: experiment name prefix}``.
 
     Returns:
-        cells (Dict[str, Dict[str, Path]]): ``{env: {variant: tune_dir}}`` for the finished cells.
+        cells (Dict[str, Dict[str, Path]]): ``{env: {variant: experiment_dir}}`` for the finished
+            cells.
     """
 
     # Keep the cells whose seed evaluation has been aggregated
     cells: Dict[str, Dict[str, Path]] = {}
     for env in envs:
-        for variant, prefix in PAPER_EXPERIMENT_PREFIXES.items():
+        for variant, prefix in prefixes.items():
             tune_dir = Path(root) / f"{prefix}_{env}"
             if (tune_dir / SEED_EVAL_SUBDIR / SEED_EVAL_SUMMARY_FILENAME).exists():
                 cells.setdefault(env, {})[variant] = tune_dir
@@ -152,16 +184,20 @@ def paper_cells(
 def gap_decomposition(
     cells: Mapping[str, Mapping[str, PathLike]],
     alpha: float = 0.05,
+    effects: Mapping[str, Tuple[str, str]] = EFFECTS,
 ) -> Dict[str, Dict[str, Any]]:
     """
-    Computes the three effects per environment as paired differences of network returns over
-    the shared seeds, with ``1 - alpha`` intervals and Holm-Bonferroni corrected p-values over all
-    effects in the table. An effect is skipped while one of its two cells is missing.
+    Computes the effects per environment (by default the three phase 2 effects) as paired
+    differences of network returns over the shared seeds, with ``1 - alpha`` intervals and
+    Holm-Bonferroni corrected p-values over all effects in the table. An effect is skipped while
+    one of its two cells is missing.
 
     Args:
-        cells (Mapping[str, Mapping[str, PathLike]]): ``{env: {variant: tune_dir}}``, e.g. from
-            :func:`paper_cells`.
+        cells (Mapping[str, Mapping[str, PathLike]]): ``{env: {variant: experiment_dir}}``, e.g.
+            from :func:`paper_cells`.
         alpha (float): Significance level of the intervals and the Holm correction.
+        effects (Mapping[str, Tuple[str, str]]): ``{effect: (variant A, variant B)}``, each effect
+            being ``R(A) - R(B)``; :data:`SHARING_CONTROL_EFFECTS` gives the sharing control.
 
     Returns:
         results (Dict[str, Dict[str, Any]]): Per environment, ``returns`` (``{variant: mean
@@ -182,7 +218,7 @@ def gap_decomposition(
         }
 
         # Compute each effect whose two cells are available
-        for effect, (variant_a, variant_b) in EFFECTS.items():
+        for effect, (variant_a, variant_b) in effects.items():
             if variant_a not in loaded or variant_b not in loaded:
                 continue
             diff = paired_difference(
