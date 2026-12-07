@@ -634,6 +634,8 @@ class FeatureConfig(BaseModel):
     demand_variability: bool = False
     demand_history: bool = False
     sku_weight: bool = False
+    sku_penalty_ratio: bool = False
+    sku_demand_level: bool = False
 
     # Aggregate toggles (only valid when parent feature is enabled)
     inventory_aggregate: bool = True
@@ -1234,7 +1236,7 @@ class PPOConfig(BaseModel):
 class IPPOSpecificConfig(PPOConfig):
     """Configuration for algorithm-specific parameters."""
 
-    obs_normalization: Literal["off", "meanstd", "meanstd_custom", "meanstd_sku_grouped", "meanstd_wh_grouped", "ratio"] = "off"
+    obs_normalization: Literal["off", "meanstd", "meanstd_custom", "meanstd_sku_grouped", "meanstd_wh_grouped", "ratio", "demand_scaled"] = "off"
     parameter_sharing: bool = False
     hysteretic_beta: Optional[float] = None
     reward_decomposition: bool = False
@@ -1296,7 +1298,7 @@ class IPPOConfig(BaseModel):
 class MAPPOSpecificConfig(PPOConfig):
     """Configuration for algorithm-specific parameters."""
 
-    obs_normalization: Literal["off", "meanstd", "meanstd_custom", "meanstd_sku_grouped", "meanstd_wh_grouped", "ratio"] = "off"
+    obs_normalization: Literal["off", "meanstd", "meanstd_custom", "meanstd_sku_grouped", "meanstd_wh_grouped", "ratio", "demand_scaled"] = "off"
     parameter_sharing: bool = False
     hysteretic_beta: Optional[float] = None
     reward_decomposition: bool = False
@@ -1350,7 +1352,7 @@ class MAPPOConfig(BaseModel):
 class CPPOSpecificConfig(PPOConfig):
     """Configuration for algorithm-specific parameters."""
 
-    obs_normalization: Literal["off", "meanstd", "meanstd_custom", "meanstd_sku_grouped", "meanstd_wh_grouped", "ratio"] = "off"
+    obs_normalization: Literal["off", "meanstd", "meanstd_custom", "meanstd_sku_grouped", "meanstd_wh_grouped", "ratio", "demand_scaled"] = "off"
     warmstart_weights_path: Optional[str] = None
     networks: ActorCriticConfig
     model_config = ConfigDict(extra="forbid")

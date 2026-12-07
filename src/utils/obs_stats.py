@@ -101,10 +101,16 @@ def compute_obs_statistics(
         else:
             obs_mean = all_local_obs.mean(axis=0)
             obs_std = all_local_obs.std(axis=0)
-            if env.feature_config.sku_weight:
-                weight_block = all_local_obs[:, -n_skus:]
-                obs_mean[-n_skus:] = weight_block.mean()
-                obs_std[-n_skus:] = weight_block.std()
+
+            # The static SKU descriptors are the last blocks of the observation. Each block shares
+            # one (mean, std) across its SKUs, because a column's own statistics would map its
+            # constant value to 0 and erase the differences between SKUs.
+            features = env.feature_config
+            n_static = int(features.sku_weight) + int(features.sku_penalty_ratio) + int(features.sku_demand_level)
+            for start in range(local_obs_dim - n_static * n_skus, local_obs_dim, n_skus):
+                static_block = all_local_obs[:, start:start + n_skus]
+                obs_mean[start:start + n_skus] = static_block.mean()
+                obs_std[start:start + n_skus] = static_block.std()
 
     obs_std = np.where(obs_std < 1e-8, 1.0, obs_std)
 
@@ -172,6 +178,10 @@ def _compute_grouped_stats(
     if features.demand_history:
         groups.append((rolling_window * n_skus, False))
     if features.sku_weight:
+        groups.append((n_skus, False))
+    if features.sku_penalty_ratio:
+        groups.append((n_skus, False))
+    if features.sku_demand_level:
         groups.append((n_skus, False))
 
     # Initialize mean and std arrays

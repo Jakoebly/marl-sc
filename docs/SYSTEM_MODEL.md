@@ -182,6 +182,12 @@ Optional features (each toggleable via the `feature` config):
 - **Demand history** (`demand_history`): last `rolling_window` raw home-region demand vectors. Most-recent first and zero-padded.
 - **Demand variability** (`demand_variability`): rolling std of home-region demand over the rolling window.
 
+Optional static SKU descriptors (constant over time; the last columns of the local observation, in this order):
+
+- **SKU weight** (`sku_weight`): unit weight of each SKU.
+- **SKU penalty ratio** (`sku_penalty_ratio`): lost-sales cost per unit divided by holding cost per unit, both as the reward calculator charges them (a scalar cost applies per unit of weight, a per-SKU list per unit). With a holding cost of 1 per unit of weight and lost-sales costs of 20, 10, 5, 4 and 3 times the weight, it is 20, 10, 5, 4 and 3.
+- **SKU demand level** (`sku_demand_level`): log of the expected home-region demand per step, `lambda_orders × probability_skus × lambda_quantity` of the home region. Needs the Poisson demand sampler.
+
 Features that can technically be toggled but are decided to be turned off for all experiments:
 - **Stockout** (`stockout`): unmet demand in the home region.
 
@@ -191,13 +197,14 @@ The global observation is the concatenation of all warehouses' local observation
 
 ### 4.10 Observation Normalization
 
-Five normalization modes are supported, selected via `algorithm_specific.obs_normalization`.
+Seven normalization modes are supported, selected via `algorithm_specific.obs_normalization`.
 - **Off** (`"off"`): Raw observation values, no normalization applied.
 - **Ratio** (`"ratio"`): Per-SKU features within a feature block are divided by the block's per-SKU total (so the block sums to 1). Aggregate scalars are appended in raw form.
 - **Mean-std** (`"meanstd"`): Raw features are passed to RLlib's built-in running mean/std filter (`MeanStdFilter` env-to-module connector).
-- **Custom mean-std** (`"meanstd_custom"`): At the start of training, [src/utils/obs_stats.py](src/utils/obs_stats.py) rollouts a random-policy to estimate per-feature means and standard deviations. These fixed statistics are then used to normalize observations as `(obs − mean) / std` throughout training.
+- **Custom mean-std** (`"meanstd_custom"`): At the start of training, [src/utils/obs_stats.py](src/utils/obs_stats.py) rollouts a random-policy to estimate per-feature means and standard deviations. These fixed statistics are then used to normalize observations as `(obs − mean) / std` throughout training. Each static SKU descriptor block shares one `(mean, std)` across its SKUs, so the differences between SKUs survive the normalization.
 - **SKU-grouped mean-std** (`"meanstd_sku_grouped"`): Same data-collection procedure as `meanstd_custom`, but per-SKU dimensions inside each feature block share a single `(mean, std)`; aggregate dimensions get their own independent statistics. Pooled across warehouses.
 - **Warehouse-grouped mean-std** (`"meanstd_wh_grouped"`): Statistics are computed independently per warehouse with the same SKU-grouping rule as `meanstd_sku_grouped` applied inside each warehouse's bucket. This is intervention A1 (see SCOPE.md §7).
+- **Demand-scaled** (`"demand_scaled"`): Every feature measured in units is expressed in steps of the warehouse's expected home-region demand: per-SKU values are divided by the SKU's expected demand per step (`lambda_orders × probability_skus × lambda_quantity` of the home region), aggregate totals by its sum over SKUs. Days of supply, the shipped-away share and the static SKU descriptors carry no units and stay unscaled. No statistics from rollouts are used, so the same rule applies to any number of SKUs. Needs the Poisson demand sampler.
 
 ## 5. Algorithms
 

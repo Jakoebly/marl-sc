@@ -5,7 +5,7 @@ import numpy as np
 from gymnasium.spaces import Box
 from pettingzoo import ParallelEnv
 
-from src.config.schema import EnvironmentConfig, FeatureConfig, InitialInventoryUniform, InitialInventoryCustom, InitialInventoryZero
+from src.config.schema import DemandSamplerPoisson, EnvironmentConfig, FeatureConfig, InitialInventoryUniform, InitialInventoryCustom, InitialInventoryZero
 from src.environment.registry import (
     get_demand_sampler,
     get_demand_allocator,
@@ -14,7 +14,7 @@ from src.environment.registry import (
     get_reward_calculator,
 )
 from src.environment.components.base import StochasticComponent
-from src.environment.components.demand_sampler import Order
+from src.environment.components.demand_sampler import Order, expected_region_demand
 from src.environment.components.demand_allocator import AllocationResult
 from src.environment.components.reward_calculator import REWARD_PER_SKU_INFO_KEY
 from src.utils.seed_manager import SeedManager, ENVIRONMENT_SEEDS, STOCHASTIC_SEEDS
@@ -144,6 +144,21 @@ class InventoryEnvironment(ParallelEnv):
         # Compute home region mapping as each warehouse's closest region (by distance)
         self.distances = context.distances  # Shape: (n_warehouses, n_regions)
         self.home_regions = np.argmin(self.distances, axis=1)  # Shape: (n_warehouses,)
+
+        # Compute the expected demand per step that each warehouse's home region places on each SKU.
+        # Only the Poisson sampler has known demand rates; without them the demand-scaled observations
+        # and the demand-level descriptor raise an error (see _expected_home_demand).
+        self._mu_home = None  # Shape: (n_warehouses, n_skus)
+        if isinstance(env_config.components.demand_sampler, DemandSamplerPoisson):
+            self._mu_home = expected_region_demand(env_config)[self.home_regions]
+
+        # Compute each SKU's lost-sales cost per unit relative to its holding cost per unit, both
+        # charged as in the reward calculator: a scalar cost applies per unit of weight, a per-SKU
+        # list per unit
+        weights = context.sku_weights
+        unit_holding = context.holding_cost if np.ndim(context.holding_cost) else context.holding_cost * weights
+        unit_penalty = context.penalty_cost if np.ndim(context.penalty_cost) else context.penalty_cost * weights
+        self._sku_penalty_ratio = np.asarray(unit_penalty / unit_holding, dtype=np.float32)  # Shape: (n_skus,)
 
         # Set number of timesteps for rolling demand mean
         self.rolling_window = 5
@@ -512,6 +527,10 @@ class InventoryEnvironment(ParallelEnv):
             local_obs_dim += self.rolling_window * n_skus
         if features.sku_weight:
             local_obs_dim += n_skus
+        if features.sku_penalty_ratio:
+            local_obs_dim += n_skus
+        if features.sku_demand_level:
+            local_obs_dim += n_skus
 
         if self.include_warehouse_id:
             local_obs_dim += self.n_warehouses
@@ -627,6 +646,12 @@ class InventoryEnvironment(ParallelEnv):
         # 13. Static SKU weight feature
         if features.sku_weight:
             add_contiguous_per_sku()
+        # 14. Static SKU penalty-ratio feature
+        if features.sku_penalty_ratio:
+            add_contiguous_per_sku()
+        # 15. Static SKU demand-level feature
+        if features.sku_demand_level:
+            add_contiguous_per_sku()
 
         # _build_local_obs prepends the warehouse-id one-hot AFTER assembling the
         # feature blocks, so it occupies the first n_warehouses columns and shifts
@@ -723,6 +748,12 @@ class InventoryEnvironment(ParallelEnv):
         Builds the local observation vector for a single warehouse.  Only feature
         groups and aggregates enabled in ``self.feature_config`` are included.
 
+        In ``demand_scaled`` mode every feature measured in units is expressed in
+        steps of expected home demand: per-SKU values are divided by the SKU's
+        expected demand, totals by the expected demand summed over SKUs. Days of
+        supply, the shipped-away share and the static SKU descriptors carry no
+        units and stay as they are. No statistics from rollouts are used.
+
         Args:
             warehouse_idx (int): Index of the warehouse in the agents list.
 
@@ -734,6 +765,15 @@ class InventoryEnvironment(ParallelEnv):
         features = self.feature_config
         use_ratio_norm = self.obs_normalization == "ratio"
         eps = 1e-8
+
+        # Set one step of expected home demand as the unit of every feature measured in units, per
+        # SKU (sku_unit) and summed over SKUs for totals (total_unit). Without demand scaling both
+        # units are 1, so the features keep their raw values.
+        if self.obs_normalization == "demand_scaled":
+            sku_unit = np.maximum(self._expected_home_demand()[warehouse_idx], 1e-6)  # Shape: (n_skus,)
+            total_unit = sku_unit.sum()
+        else:
+            sku_unit, total_unit = 1.0, 1.0
 
         # Extract raw per-SKU features
         sku_inventory = self.inventory[warehouse_idx, :].copy()
@@ -751,7 +791,7 @@ class InventoryEnvironment(ParallelEnv):
         if use_ratio_norm:
             pipeline_normed = pipeline_flat / (pending_total + eps)
         else:
-            pipeline_normed = pipeline_flat
+            pipeline_normed = (pipeline / sku_unit).ravel()
 
         # Compute aggregate totals (needed as ratio denominators even when aggregates are off)
         inventory_total = sku_inventory.sum()
@@ -765,52 +805,52 @@ class InventoryEnvironment(ParallelEnv):
 
         # 1. Inventory
         if features.inventory:
-            agg = inventory_total if features.inventory_aggregate else None
+            agg = inventory_total / total_unit if features.inventory_aggregate else None
             blocks.append(self._feature_block(
-                sku_inventory, inventory_total, agg, use_ratio_norm, eps))
+                sku_inventory / sku_unit, inventory_total, agg, use_ratio_norm, eps))
 
         # 2. Pipeline
         if features.pipeline:
             if features.pipeline_aggregate:
-                blocks.append(np.append(pipeline_normed, pending_total))
+                blocks.append(np.append(pipeline_normed, pending_total / total_unit))
             else:
                 blocks.append(pipeline_normed)
 
         # 3. Incoming demand home
         if features.incoming_demand_home:
-            agg = demand_home_total if features.incoming_demand_home_aggregate else None
+            agg = demand_home_total / total_unit if features.incoming_demand_home_aggregate else None
             blocks.append(self._feature_block(
-                demand_home, demand_home_total, agg, use_ratio_norm, eps))
+                demand_home / sku_unit, demand_home_total, agg, use_ratio_norm, eps))
 
         # 4. Units shipped home
         if features.units_shipped_home:
             blocks.append(self._feature_block(
-                shipped_home, demand_home_total, None, use_ratio_norm, eps))
+                shipped_home / sku_unit, demand_home_total, None, use_ratio_norm, eps))
 
-        # 5. Units shipped away
+        # 5. Units shipped away (the aggregate is a share of all units shipped, without units)
         if features.units_shipped_away:
             agg = shipped_away.sum() / (shipped_total + eps) if features.units_shipped_away_aggregate else None
             blocks.append(self._feature_block(
-                shipped_away, shipped_total, agg, use_ratio_norm, eps))
+                shipped_away / sku_unit, shipped_total, agg, use_ratio_norm, eps))
 
         # 6. Stockout
         if features.stockout:
             blocks.append(self._feature_block(
-                stockout, demand_home_total, None, use_ratio_norm, eps))
+                stockout / sku_unit, demand_home_total, None, use_ratio_norm, eps))
 
         # 7. Rolling demand mean
         if features.rolling_demand_mean:
-            agg = rolling_mean_total if features.rolling_demand_mean_aggregate else None
+            agg = rolling_mean_total / total_unit if features.rolling_demand_mean_aggregate else None
             blocks.append(self._feature_block(
-                rolling_mean, rolling_mean_total, agg, use_ratio_norm, eps))
+                rolling_mean / sku_unit, rolling_mean_total, agg, use_ratio_norm, eps))
 
         # 8. Demand forecast
         if features.demand_forecast:
-            agg = demand_forecast_total if features.demand_forecast_aggregate else None
+            agg = demand_forecast_total / total_unit if features.demand_forecast_aggregate else None
             blocks.append(self._feature_block(
-                demand_forecast, demand_forecast_total, agg, use_ratio_norm, eps))
+                demand_forecast / sku_unit, demand_forecast_total, agg, use_ratio_norm, eps))
 
-        # 9. Days of supply: inventory / max(rolling_demand_mean, 1.0)
+        # 9. Days of supply: inventory / max(rolling_demand_mean, 1.0), without units
         if features.days_of_supply:
             dos = sku_inventory / np.maximum(rolling_mean, 1.0)
             blocks.append(dos.astype(np.float32))
@@ -820,7 +860,7 @@ class InventoryEnvironment(ParallelEnv):
             pipeline_total_per_sku = pipeline.sum(axis=0)
             expected_lt = self.expected_lead_times[warehouse_idx, :]
             net_pos = sku_inventory + pipeline_total_per_sku - demand_forecast * expected_lt
-            blocks.append(net_pos.astype(np.float32))
+            blocks.append((net_pos / sku_unit).astype(np.float32))
 
         # 11. Demand variability: rolling std of home-region demand
         if features.demand_variability:
@@ -829,19 +869,28 @@ class InventoryEnvironment(ParallelEnv):
                 demand_std = history_stack[:, warehouse_idx, :].std(axis=0)
             else:
                 demand_std = np.zeros(self.n_skus, dtype=np.float32)
-            blocks.append(demand_std.astype(np.float32))
+            blocks.append((demand_std / sku_unit).astype(np.float32))
 
         # 12. Demand history: last N individual demands (most recent first, zero-padded)
         if features.demand_history:
             history = np.zeros((self.rolling_window, self.n_skus), dtype=np.float32)
             for i, demand in enumerate(reversed(list(self._demand_history_home))):
                 history[i] = demand[warehouse_idx]
-            blocks.append(history.ravel())
+            blocks.append((history / sku_unit).ravel())
 
         # 13. Static SKU weight feature: weight scalar for each SKU
         if features.sku_weight:
             sku_weights = np.asarray(self.cost_structure.sku_weights, dtype=np.float32)
             blocks.append(sku_weights)
+
+        # 14. Static SKU penalty-ratio feature: lost-sales cost per unit / holding cost per unit
+        if features.sku_penalty_ratio:
+            blocks.append(self._sku_penalty_ratio)
+
+        # 15. Static SKU demand-level feature: log of the expected home demand per step
+        if features.sku_demand_level:
+            mu_home = np.maximum(self._expected_home_demand()[warehouse_idx], 1e-6)
+            blocks.append(np.log(mu_home).astype(np.float32))
 
         local = np.concatenate(blocks).astype(np.float32)
 
@@ -901,6 +950,29 @@ class InventoryEnvironment(ParallelEnv):
             normed = np.concatenate([normed, [np.float32(agg_value)]])
 
         return normed
+
+    def _expected_home_demand(self) -> np.ndarray:
+        """
+        Returns the expected demand per step that each warehouse's home region places
+        on each SKU, which the demand-scaled observations and the ``sku_demand_level``
+        descriptor need.
+
+        Returns:
+            mu_home (np.ndarray): Expected home demand per step. Shape: (n_warehouses, n_skus).
+
+        Raises:
+            ValueError: If the demand sampler has no known demand rates (only the
+                Poisson sampler has).
+        """
+
+        if self._mu_home is None:
+            raise ValueError(
+                "obs_normalization='demand_scaled' and features.sku_demand_level need the "
+                "expected demand rates of the Poisson demand sampler, but this environment uses "
+                f"demand_sampler.type='{self.env_config.components.demand_sampler.type}'."
+            )
+
+        return self._mu_home
 
     def _update_observations(
         self, 

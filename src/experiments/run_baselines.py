@@ -37,6 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from src.config.loader import load_environment_config
 from src.config.schema import EnvironmentConfig
+from src.environment.components.demand_sampler import expected_region_demand
 from src.environment.envs.multi_env import InventoryEnvironment
 from src.experiments.utils.args import (
     DEFAULT_EVAL_EPISODES,
@@ -160,7 +161,8 @@ def expected_home_demand(env_config: EnvironmentConfig) -> np.ndarray:
     """
     Computes the expected demand per step that each warehouse's home region places
     on each SKU from the Poisson demand parameters (given per region or shared by
-    all regions): ``E[D] = lambda_orders * probability_skus * lambda_quantity``.
+    all regions): ``E[D] = lambda_orders * probability_skus * lambda_quantity``
+    (see :func:`expected_region_demand`).
 
     Args:
         env_config (EnvironmentConfig): Environment configuration.
@@ -170,20 +172,9 @@ def expected_home_demand(env_config: EnvironmentConfig) -> np.ndarray:
             ``(n_warehouses, n_skus)``.
     """
 
-    # Broadcast the demand parameters to one value per region (and SKU)
-    params = env_config.components.demand_sampler.params
-    n_regions, n_skus = env_config.n_regions, env_config.n_skus
-    lambda_orders = np.broadcast_to(np.asarray(params["lambda_orders"], dtype=float), (n_regions,))
-    probability_skus = np.broadcast_to(np.asarray(params["probability_skus"], dtype=float), (n_regions,))
-    lambda_quantity = np.broadcast_to(np.asarray(params["lambda_quantity"], dtype=float), (n_regions, n_skus))
-
-    # Select the parameters of each warehouse's home region
+    # Select the expected demand of each warehouse's home region
     home_regions = np.argmin(np.asarray(env_config.cost_structure.distances, dtype=float), axis=1) # Shape: (n_warehouses,)
-    mean_demand = (
-        lambda_orders[home_regions, None]
-        * probability_skus[home_regions, None]
-        * lambda_quantity[home_regions]
-    ) # Shape: (n_warehouses, n_skus)
+    mean_demand = expected_region_demand(env_config)[home_regions] # Shape: (n_warehouses, n_skus)
 
     return mean_demand
 

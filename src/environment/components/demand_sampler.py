@@ -6,7 +6,7 @@ import numpy as np
 
 from .base import StochasticComponent
 from src.environment.context import EnvironmentContext
-from src.config.schema import DemandSamplerConfig
+from src.config.schema import DemandSamplerConfig, DemandSamplerPoisson, EnvironmentConfig
 
 
 @dataclass
@@ -172,6 +172,45 @@ class PoissonDemandSampler(BaseDemandSampler):
                 orders.append(Order(region_id=region_id, sku_demands=sku_demands))
 
         return orders
+
+
+def expected_region_demand(env_config: EnvironmentConfig) -> np.ndarray:
+    """
+    Computes the expected demand per step that each region places on each SKU under the Poisson
+    demand sampler, from its parameters given per region or shared by all regions:
+    ``E[D] = lambda_orders * probability_skus * lambda_quantity``. The formula ignores the
+    sampler's ``min_quantity_per_sku`` floor, so it is exact when the floor is 0, as in every
+    environment config.
+
+    Args:
+        env_config (EnvironmentConfig): Environment configuration.
+
+    Returns:
+        mean_demand (np.ndarray): Expected demand per step. Shape: ``(n_regions, n_skus)``.
+
+    Raises:
+        ValueError: If the environment does not use the Poisson demand sampler.
+    """
+
+    # Only the Poisson sampler has known demand rates
+    sampler_config = env_config.components.demand_sampler
+    if not isinstance(sampler_config, DemandSamplerPoisson):
+        raise ValueError(
+            "Expected demand is only known for the Poisson demand sampler, "
+            f"got demand_sampler.type='{sampler_config.type}'."
+        )
+
+    # Broadcast the demand parameters to one value per region (and SKU)
+    params = sampler_config.params
+    n_regions, n_skus = env_config.n_regions, env_config.n_skus
+    lambda_orders = np.broadcast_to(np.asarray(params["lambda_orders"], dtype=float), (n_regions,))
+    probability_skus = np.broadcast_to(np.asarray(params["probability_skus"], dtype=float), (n_regions,))
+    lambda_quantity = np.broadcast_to(np.asarray(params["lambda_quantity"], dtype=float), (n_regions, n_skus))
+
+    # Compute the expected demand per region and SKU
+    mean_demand = lambda_orders[:, None] * probability_skus[:, None] * lambda_quantity # Shape: (n_regions, n_skus)
+
+    return mean_demand
 
 
 class EmpiricalDemandSampler(BaseDemandSampler):

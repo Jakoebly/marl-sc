@@ -1,0 +1,34 @@
+# Paper feature set for the per-SKU shared network: the locked thesis MAPPO-PS features
+# (features_E0/feature_config_mappo_ps_E0.yaml) plus days of supply and the three static SKU
+# descriptors. Meant for obs_normalization "demand_scaled".
+features:
+  # Core features (always on)
+  inventory: true
+  inventory_aggregate: true
+  pipeline: true
+  rolling_demand_mean: true
+
+  # Excluded features
+  stockout: false
+
+  # Optional features
+  incoming_demand_home: true
+  units_shipped_home: false
+  units_shipped_away: false
+  demand_forecast: true
+  days_of_supply: true
+  net_inventory_position: false
+  demand_history: false
+  demand_variability: false
+
+  # Static SKU descriptors
+  sku_weight: true
+  sku_penalty_ratio: true
+  sku_demand_level: true
+
+  # Aggregate toggles (only valid when parent feature is enabled)
+  pipeline_aggregate: false
+  incoming_demand_home_aggregate: false
+  units_shipped_away_aggregate: false
+  rolling_demand_mean_aggregate: false
+  demand_forecast_aggregate: false
