@@ -22,15 +22,18 @@
 # Set the cluster (one of "lrz", "mit-jakobeh", "mit-lumechs")
 CLUSTER="lrz"
 
-# Get the env config, algorithm config and experiment name from the arguments:
-#   sbatch scripts/run_tune_experiment.sh <env-config> <algorithm-config> <experiment-name>
-if [ $# -ne 3 ]; then
-  echo "Usage: sbatch scripts/run_tune_experiment.sh <env-config> <algorithm-config> <experiment-name>" >&2
+# Get the env config, algorithm config and experiment name from the arguments, and optionally the
+# tune config and the number of samples (defaults: the paper recipe tune_core.yaml, 150 samples):
+#   sbatch scripts/run_tune_experiment.sh <env-config> <algorithm-config> <experiment-name> [<tune-config> [<num-samples>]]
+if [ $# -lt 3 ] || [ $# -gt 5 ]; then
+  echo "Usage: sbatch scripts/run_tune_experiment.sh <env-config> <algorithm-config> <experiment-name> [<tune-config> [<num-samples>]]" >&2
   exit 1
 fi
 ENV_CONFIG="$1"
 ALGORITHM_CONFIG="$2"
 EXPERIMENT_NAME="$3"
+TUNE_CONFIG="${4:-./config_files/experiments/paper/tune_core.yaml}"
+NUM_SAMPLES="${5:-150}"
 
 
 # ============================================================================
@@ -84,8 +87,8 @@ python src/experiments/run_experiment.py \
     --mode tune \
     --env-config "${ENV_CONFIG}" \
     --algorithm-config "${ALGORITHM_CONFIG}" \
-    --tune-config ./config_files/experiments/paper/tune_core.yaml \
-    --num-samples 150 \
+    --tune-config "${TUNE_CONFIG}" \
+    --num-samples "${NUM_SAMPLES}" \
     --storage-dir "${STORAGE_DIR}" \
     --experiment-name "${EXPERIMENT_NAME}" \
     --root-seed 42 \
