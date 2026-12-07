@@ -1034,8 +1034,27 @@ class NetworkAttention(BaseModel):
     config: AttentionConfig
     model_config = ConfigDict(extra="forbid")
 
+# Per-SKU shared networks
+class SkuSharedConfig(BaseModel):
+    """Configuration for the MLP that a per-SKU shared network applies to every SKU token."""
+
+    hidden_sizes: List[PositiveInt] = Field(min_length=0)
+    activation: ActivationName
+    output_activation: Optional[ActivationName] = None
+    model_config = ConfigDict(extra="forbid")
+
+class NetworkSkuShared(BaseModel):
+    """Configuration for per-SKU shared network."""
+
+    type: Literal["sku_shared"]
+    config: SkuSharedConfig
+    model_config = ConfigDict(extra="forbid")
+
 # Union of network configurations
-NetworkConfig = Annotated[Union[NetworkMLP, NetworkGRU, NetworkAttention], Field(discriminator="type")]
+NetworkConfig = Annotated[Union[NetworkMLP, NetworkGRU, NetworkAttention, NetworkSkuShared], Field(discriminator="type")]
+
+# Architectures that read the flat observation SKU by SKU through the per-SKU layout
+PER_SKU_ARCHITECTURES = ("attention", "sku_shared")
 
 # Shared layer network
 class OptionalSharedLayers(BaseModel):
@@ -1049,7 +1068,7 @@ class OptionalSharedLayers(BaseModel):
         if self.shared_layers is None:
             return self
 
-        out_dim = self.shared_layers.config.output_dim
+        out_dim = getattr(self.shared_layers.config, "output_dim", None)
         if out_dim is None:
             raise ValueError("shared_layers.config.output_dim is required when shared_layers is provided")
 
@@ -1146,10 +1165,11 @@ class ActorCriticConfig(OptionalSharedLayers):
         actor_cfg = self.actor.config
         critic_cfg = self.critic.config
 
-        # output_activation_mu / output_activation_sigma are actor-only
-        if critic_cfg.output_activation_mu is not None:
+        # output_activation_mu / output_activation_sigma are actor-only (and not every
+        # network config has them)
+        if getattr(critic_cfg, "output_activation_mu", None) is not None:
             raise ValueError("output_activation_mu is only valid for the actor, not the critic")
-        if critic_cfg.output_activation_sigma is not None:
+        if getattr(critic_cfg, "output_activation_sigma", None) is not None:
             raise ValueError("output_activation_sigma is only valid for the actor, not the critic")
 
         if self.use_mu_sigma_head:
@@ -1159,11 +1179,11 @@ class ActorCriticConfig(OptionalSharedLayers):
                     "Use output_activation_mu and/or output_activation_sigma instead."
                 )
         else:
-            if actor_cfg.output_activation_mu is not None:
+            if getattr(actor_cfg, "output_activation_mu", None) is not None:
                 raise ValueError(
                     "output_activation_mu is only valid when use_mu_sigma_head is true"
                 )
-            if actor_cfg.output_activation_sigma is not None:
+            if getattr(actor_cfg, "output_activation_sigma", None) is not None:
                 raise ValueError(
                     "output_activation_sigma is only valid when use_mu_sigma_head is true"
                 )
@@ -1171,36 +1191,38 @@ class ActorCriticConfig(OptionalSharedLayers):
         return self
 
     @model_validator(mode="after")
-    def _validate_attention_constraints(self):
+    def _validate_per_sku_constraints(self):
         # Collect the architecture types in use across actor, critic, and shared layers.
         types = {self.actor.type, self.critic.type}
         if self.shared_layers is not None:
             types.add(self.shared_layers.type)
 
-        if "attention" not in types:
-            return self
+        # Check every per-SKU architecture in use (attention, sku_shared)
+        for name in PER_SKU_ARCHITECTURES:
+            if name not in types:
+                continue
 
-        # Attention operates on the raw per-SKU observation layout, so it cannot
-        # sit on top of (or be used as) shared layers.
-        if self.shared_layers is not None:
-            raise ValueError(
-                "attention architecture cannot be combined with shared_layers; "
-                "set shared_layers to null when actor/critic use attention"
-            )
+            # A per-SKU network operates on the raw per-SKU observation layout, so it
+            # cannot sit on top of (or be used as) shared layers.
+            if self.shared_layers is not None:
+                raise ValueError(
+                    f"{name} architecture cannot be combined with shared_layers; "
+                    f"set shared_layers to null when actor/critic use {name}"
+                )
 
-        # The mu/sigma head path only supports mlp/gru backbones.
-        if self.use_mu_sigma_head:
-            raise ValueError(
-                "attention architecture does not support use_mu_sigma_head; set it to false"
-            )
+            # The mu/sigma head path only supports mlp/gru backbones.
+            if self.use_mu_sigma_head:
+                raise ValueError(
+                    f"{name} architecture does not support use_mu_sigma_head; set it to false"
+                )
 
-        # Attention is non-recurrent; mixing it with a GRU backbone in the same
-        # actor-critic config would force sequence-mode inputs onto the attention
-        # network and is unsupported.
-        if "gru" in types:
-            raise ValueError(
-                "attention and gru architectures cannot be mixed in the same actor-critic config"
-            )
+            # A per-SKU network is non-recurrent; mixing it with a GRU backbone in the
+            # same actor-critic config would force sequence-mode inputs onto it and is
+            # unsupported.
+            if "gru" in types:
+                raise ValueError(
+                    f"{name} and gru architectures cannot be mixed in the same actor-critic config"
+                )
 
         return self
 

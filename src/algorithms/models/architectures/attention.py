@@ -1,4 +1,3 @@
-import math
 from typing import Any, Dict, List, Optional
 
 import torch
@@ -6,7 +5,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from gymnasium.spaces import Space
 
-from .base import NetworkArchitecture
+from .base import NetworkArchitecture, PerSkuNetwork
 
 
 def _module_activation(name: str) -> nn.Module:
@@ -54,7 +53,7 @@ def _tf_activation(name: str):
     return activations.get(name.lower(), F.relu)
 
 
-class PerSkuAttentionNetwork(nn.Module):
+class PerSkuAttentionNetwork(PerSkuNetwork):
     """Implements a Per-SKU self-attention network by creating a Transformer
     encoder over SKU tokens (per-block / per-warehouse) with configurable
     encoder layers, attention heads, and MLP head.
@@ -67,52 +66,9 @@ class PerSkuAttentionNetwork(nn.Module):
         config: Dict[str, Any],
         obs_layout: Dict[str, Any],
     ):
-        super().__init__()
-
-        # Parse observation layout (one warehouse block)
-        block_size = int(obs_layout["block_size"])
-        n_skus = int(obs_layout["n_skus"])
-        per_sku_indices: List[List[int]] = obs_layout["per_sku_indices"]
-        context_indices: List[int] = obs_layout["context_indices"]
-
-        # Validate block size and ensure the flat observation splits evenly into blocks
-        if block_size <= 0:
-            raise ValueError(f"PerSkuAttentionNetwork: invalid block_size {block_size}")
-        if input_dim % block_size != 0:
-            raise ValueError(
-                f"PerSkuAttentionNetwork: input_dim ({input_dim}) is not a multiple of "
-                f"block_size ({block_size}); cannot tokenize per-SKU."
-            )
-        n_blocks = input_dim // block_size
-
-        # Validate that every SKU exposes the same number of per-SKU features
-        per_sku_feat = len(per_sku_indices[0]) if n_skus > 0 else 0
-        if any(len(idx) != per_sku_feat for idx in per_sku_indices):
-            raise ValueError(
-                "PerSkuAttentionNetwork: inconsistent per-SKU feature counts across SKUs"
-            )
-        if per_sku_feat == 0:
-            raise ValueError(
-                "PerSkuAttentionNetwork: no per-SKU features found in observation layout"
-            )
-
-        # Store layout dimensions used during the forward pass
-        self.block_size = block_size
-        self.n_blocks = n_blocks
-        self.n_skus = n_skus
-        self.per_sku_feat = per_sku_feat
-        self.context_size = len(context_indices)
-
-        # Build flattened gather index for per-SKU columns within one block
-        sku_flat = [c for row in per_sku_indices for c in row]
-        self.register_buffer(
-            "sku_flat_idx", torch.tensor(sku_flat, dtype=torch.long), persistent=False
-        )
-        self.register_buffer(
-            "context_idx",
-            torch.tensor(context_indices, dtype=torch.long),
-            persistent=False,
-        )
+        # Parse the observation layout of one warehouse block
+        super().__init__(input_dim, obs_layout)
+        n_blocks, n_skus, per_sku_feat = self.n_blocks, self.n_skus, self.per_sku_feat
 
         # Get configuration parameters
         d_model = int(config["d_model"])
@@ -171,23 +127,10 @@ class PerSkuAttentionNetwork(nn.Module):
         Returns:
             torch.Tensor: Output tensor with shape ``(..., output_dim)``.
         """
-        leading = x.shape[:-1]
-        total = x.shape[-1]
-        expected = self.n_blocks * self.block_size
-        if total != expected:
-            raise ValueError(
-                f"PerSkuAttentionNetwork.forward: expected last dim {expected} "
-                f"(n_blocks={self.n_blocks} * block_size={self.block_size}), got {total}"
-            )
 
-        # Collapse leading dimensions into a single batch dimension
-        batch = math.prod(leading) if len(leading) > 0 else 1
-        x = x.reshape(batch, self.n_blocks, self.block_size)
-
-        # Gather per-SKU tokens
-        sku = x[..., self.sku_flat_idx].reshape(
-            batch, self.n_blocks, self.n_skus, self.per_sku_feat
-        )
+        # Gather per-SKU tokens and context columns of every block
+        leading, sku, ctx = self._gather_blocks(x)
+        batch = sku.shape[0]
 
         # Project tokens and run per-block self-attention
         tokens = self.token_proj(sku)
@@ -205,9 +148,7 @@ class PerSkuAttentionNetwork(nn.Module):
 
         # Concatenate per-block context features, if any
         if self.context_size > 0:
-            ctx = x[..., self.context_idx].reshape(
-                batch, self.n_blocks * self.context_size
-            )
+            ctx = ctx.reshape(batch, self.n_blocks * self.context_size)
             features = torch.cat([attended, ctx], dim=-1)
         else:
             features = attended

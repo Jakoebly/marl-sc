@@ -31,18 +31,18 @@ class BaseRLModule(TorchRLModule):
         Builds a network module from architecture config.
 
         Args:
-            architecture_type (str): Architecture name (e.g., "mlp", "gru", "attention")
+            architecture_type (str): Architecture name (e.g., "mlp", "gru", "attention", "sku_shared")
             input_dim (int): Input dimension
             output_dim (int): Output dimension
             architecture_config (Dict[str, Any]): Architecture-specific config dict
             action_space (Optional[Space]): Action space for the network.
             name (str): Optional name prefix for layers (for debugging)
             obs_layout (Optional[Dict[str, Any]]): Per-SKU observation layout used by
-                tokenizing architectures (attention). Ignored by MLP and GRU.
+                tokenizing architectures (attention, sku_shared). Ignored by MLP and GRU.
 
         Returns:
             nn.Module: PyTorch module (Sequential for MLP, ModuleDict for GRU,
-                PerSkuAttentionNetwork for attention)
+                PerSkuAttentionNetwork for attention, SkuSharedNetwork for sku_shared)
         """
 
         # Get the architecture class and instance
@@ -267,9 +267,12 @@ class ActorCriticRLModule(BaseRLModule, ValueFunctionAPI):
                 obs_layout=self.obs_layout,
             )
 
-            # Add a free (state-independent) log_std parameter for continuous action spaces
+            # Add a free (state-independent) log_std parameter for continuous action spaces.
+            # The per-SKU shared actor uses one value for all SKUs, so that no parameter
+            # depends on the number of SKUs; _append_log_std broadcasts it.
             if isinstance(self.action_space, Box):
-                self.log_std = nn.Parameter(torch.full((actor_output_dim,), self.logstd_init))
+                log_std_dim = 1 if self.actor_type == "sku_shared" else actor_output_dim
+                self.log_std = nn.Parameter(torch.full((log_std_dim,), self.logstd_init))
 
         # Build critic network with local obs as default input dimension
         self.critic = self.build_network(
