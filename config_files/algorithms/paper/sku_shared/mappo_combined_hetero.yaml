@@ -4,6 +4,9 @@
 # paper/mappo_ps_sku_shared.yaml) and obs_normalization switched from meanstd_custom to
 # demand_scaled. Run with config_files/environments/sku_shared/env_combined_hetero_sku_shared.yaml and
 # config_files/experiments/paper/tune_lr_only_combined_hetero.yaml.
+# The actor's last layer starts 100x smaller (last_layer_init_scale 0.01, added 2026-12-10): without
+# it, the untrained actor's actions were large and seed-dependent, and the first step 9 runs on
+# SKUHetero started badly and learned slowly on some seeds.
 algorithm:
   name: mappo
   shared:
@@ -48,6 +51,7 @@ algorithm:
           - 128
           activation: relu
           output_activation: null
+          last_layer_init_scale: 0.01
       critic:
         type: sku_shared
         config:

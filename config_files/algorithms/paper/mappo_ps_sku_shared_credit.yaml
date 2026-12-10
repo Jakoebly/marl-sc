@@ -1,5 +1,7 @@
 # Paper config of the per-SKU shared network with CREDIT: paper/mappo_ps_sku_shared.yaml with
 # reward_decomposition, so every SKU gets its own reward channel and the critic one value per SKU.
+# The actor's last layer starts 100x smaller (last_layer_init_scale 0.01), so the untrained policy
+# orders each SKU's last demand instead of large, seed-dependent amounts.
 algorithm:
   name: "mappo"
   shared:
@@ -42,6 +44,7 @@ algorithm:
           hidden_sizes: [128, 128]
           activation: "relu"
           output_activation: null
+          last_layer_init_scale: 0.01
       critic:
         type: "sku_shared"
         config:

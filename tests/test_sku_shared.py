@@ -7,6 +7,7 @@ SKUHetero with its five SKUs repeated.
 
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 import torch
 from pydantic import ValidationError
@@ -166,6 +167,40 @@ def test_leading_dimensions_are_preserved():
     assert actor(x[0, 0]).shape == (env.n_skus,)
 
 
+def test_small_last_layer_starts_every_sku_near_zero():
+    """
+    The token inputs are not standardised, so with PyTorch's initialisation the untrained actor's
+    outputs on real observations are large for some seeds. last_layer_init_scale 0.01 multiplies
+    the last layer, so the outputs are exactly 0.01 times as large and stay near 0 (order the last
+    demand); 1.0 leaves the initialisation as it is. The paper configs use 0.01 for the actor.
+    """
+
+    env = catalogue_env(5)
+    layout = env._compute_obs_layout()
+    obs, _ = env.reset()
+    for _ in range(20):
+        obs, _, _, _, _ = env.step({agent: np.ones(env.n_skus, dtype=np.float32) for agent in env.agents})
+    x = torch.tensor(np.stack([obs[agent][:layout["block_size"]] for agent in env.agents]))
+
+    largest = 0.0
+    for seed in range(10):
+        nets = {}
+        for scale in (None, 1.0, 0.01):
+            torch.manual_seed(seed)
+            config = TOKEN_MLP if scale is None else {**TOKEN_MLP, "last_layer_init_scale": scale}
+            nets[scale] = SkuSharedNetwork(layout["block_size"], env.n_skus, config, layout)
+        default, small = nets[None](x), nets[0.01](x)
+        torch.testing.assert_close(nets[1.0](x), default, rtol=0.0, atol=0.0)
+        torch.testing.assert_close(small, 0.01 * default)
+        assert small.abs().max() < 0.1
+        largest = max(largest, default.abs().max().item())
+    assert largest > 1.0
+
+    params = load_algorithm_config(SKU_SHARED_ALGORITHM).algorithm_specific.networks
+    assert params.actor.config.last_layer_init_scale == 0.01
+    assert params.critic.config.last_layer_init_scale == 1.0
+
+
 def test_weights_move_between_catalogue_sizes(tmp_path):
     """
     A module trained at 20 SKUs loads into a module for 50 SKUs without missing, unexpected or
@@ -213,6 +248,7 @@ def test_invalid_uses_are_rejected():
         {"actor": shared, "critic": gru},
         {"actor": shared, "critic": shared, "shared_layers": mlp},
         {"actor": {"type": "sku_shared", "config": {**shared["config"], "d_model": 8}}, "critic": shared},
+        {"actor": {"type": "sku_shared", "config": {**shared["config"], "last_layer_init_scale": 0.0}}, "critic": shared},
     ):
         with pytest.raises(ValidationError):
             ActorCriticConfig.model_validate(invalid)

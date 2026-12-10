@@ -39,6 +39,8 @@ class SkuSharedNetwork(PerSkuNetwork):
                 - hidden_sizes (List[int]): Hidden layer sizes of the token MLP
                 - activation (str): Activation function name
                 - output_activation (Optional[str]): Activation of each token's number
+                - last_layer_init_scale (float): Factor on the initial weights and bias of
+                  the token MLP's last layer (default 1.0, PyTorch's initialisation)
             obs_layout (Dict[str, Any]): Per-SKU layout of one warehouse block.
         """
 
@@ -56,6 +58,17 @@ class SkuSharedNetwork(PerSkuNetwork):
         # Build the MLP shared by all SKU tokens, which maps each token to one number
         self.token_dim = self.n_blocks * (self.per_sku_feat + self.context_size)
         self.token_mlp = MLPArchitecture().build(self.token_dim, 1, config)
+
+        # Optionally shrink the initial last layer. The token inputs are not standardised (the
+        # static descriptors reach 30), so with PyTorch's initialisation the untrained network
+        # gives numbers whose size and sign depend on the seed; a small last layer starts every
+        # SKU at about 0 instead (for the actor: order each SKU's last demand).
+        last_layer_init_scale = float(config.get("last_layer_init_scale", 1.0))
+        if last_layer_init_scale != 1.0:
+            last_layer = [module for module in self.token_mlp.modules() if isinstance(module, nn.Linear)][-1]
+            with torch.no_grad():
+                last_layer.weight.mul_(last_layer_init_scale)
+                last_layer.bias.mul_(last_layer_init_scale)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Runs the forward pass through the per-SKU shared network.
@@ -111,6 +124,7 @@ class SkuSharedArchitecture(NetworkArchitecture):
                 - hidden_sizes (List[int]): Hidden layer sizes of the token MLP
                 - activation (str): Activation function name
                 - output_activation (Optional[str]): Output activation (default: None)
+                - last_layer_init_scale (float): Factor on the initial last layer (default: 1.0)
             action_space (Optional[Space]): Action space (unused).
             name (str): Optional name prefix
             obs_layout (Optional[Dict[str, Any]]): Per-SKU observation layout

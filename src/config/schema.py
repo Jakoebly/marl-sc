@@ -1041,6 +1041,10 @@ class SkuSharedConfig(BaseModel):
     hidden_sizes: List[PositiveInt] = Field(min_length=0)
     activation: ActivationName
     output_activation: Optional[ActivationName] = None
+    # Multiplies the initial weights and bias of the MLP's last layer. 1.0 keeps PyTorch's
+    # initialisation; a small value such as 0.01 makes the untrained network give about 0 for
+    # every SKU, so an untrained actor orders each SKU's last demand.
+    last_layer_init_scale: PositiveFloat = 1.0
     model_config = ConfigDict(extra="forbid")
 
 class NetworkSkuShared(BaseModel):
