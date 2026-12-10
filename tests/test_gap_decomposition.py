@@ -1,7 +1,8 @@
 """
 Tests for the phase 2 gap decomposition (``src/analysis/utils/gap_decomposition.py``): locked
-config per cell, conversion of summed returns to network returns, the three paired effects, and
-the sharing control (a single-mode seed evaluation compared with two phase 2 cells).
+config per cell, conversion of summed returns to network returns, the three paired effects, the
+sharing control (a single-mode seed evaluation compared with two phase 2 cells), reading a named
+config such as a baseline, and the phase 3 check of the per-SKU shared network (step 9).
 """
 
 from pathlib import Path
@@ -12,6 +13,9 @@ import yaml
 from src.analysis.utils.gap_decomposition import (
     SHARING_CONTROL_EFFECTS,
     SHARING_CONTROL_PREFIXES,
+    SKU_SHARED_EFFECTS,
+    SKU_SHARED_ENVS,
+    SKU_SHARED_PREFIXES,
     gap_decomposition,
     load_locked_cell,
     network_return_factor,
@@ -37,10 +41,10 @@ def write_env_config(path: Path, scope: str, team_weight=None, n_warehouses: int
     path.write_text(yaml.safe_dump(config))
     return path
 
-def make_cell(root: Path, name: str, configs, scope: str = "agent") -> Path:
+def make_cell(root: Path, name: str, configs, scope: str = "agent", seeds=SEEDS) -> Path:
     """
-    Seed evaluation of one cell: ``configs`` is a list of (config name, summed returns per seed).
-    Every config gets one seed run with a saved env config.
+    Seed evaluation of one cell: ``configs`` is a list of (config name, summed returns per seed
+    in ``seeds``). Every config gets one seed run with a saved env config.
     """
 
     seed_dir = root / name / SEED_EVAL_SUBDIR
@@ -49,9 +53,9 @@ def make_cell(root: Path, name: str, configs, scope: str = "agent") -> Path:
         summary["configs"].append({
             "name": config_name,
             "mean": sum(returns) / len(returns),
-            "per_seed": [{"seed": seed, "value": value} for seed, value in zip(SEEDS, returns)],
+            "per_seed": [{"seed": seed, "value": value} for seed, value in zip(seeds, returns)],
         })
-        run_dir = seed_dir / config_name / f"{config_name}_Seed{SEEDS[0]}"
+        run_dir = seed_dir / config_name / f"{config_name}_Seed{seeds[0]}"
         run_dir.mkdir(parents=True)
         write_env_config(run_dir / "env_config.yaml", scope)
     (seed_dir / SEED_EVAL_SUMMARY_FILENAME).write_text(yaml.safe_dump(summary))
@@ -163,3 +167,47 @@ def test_sharing_control_splits_the_sharing_effect(tmp_path):
     assert effects["sharing_alone"]["delta"] + effects["settings"]["delta"] == pytest.approx(sharing["delta"])
     for effect in effects.values():
         assert effect["p_holm"] >= effect["p_value"] and effect["n"] == len(SEEDS)
+
+def test_locked_cell_reads_a_named_config(tmp_path):
+    """
+    A baseline experiment lists every baseline as a config; naming one reads it even when another
+    has the better mean, and an unknown name is an error.
+    """
+
+    baselines = make_cell(tmp_path, "Baselines_Fixed_SKUHetero", [
+        ("BSOptimized", (-503.0, -504.0, -502.0, -503.0, -503.0)),
+        ("BSPerSKU", (-497.0, -495.0, -496.0, -494.0, -493.0)),
+        ("Oracle", (-480.0, -480.0, -480.0, -480.0, -480.0)),
+    ])
+
+    assert load_locked_cell(baselines)["locked_config"] == "Oracle"
+    bs_per_sku = load_locked_cell(baselines, config="BSPerSKU")
+    assert bs_per_sku["locked_config"] == "BSPerSKU" and bs_per_sku["mean"] == pytest.approx(-495.0)
+    with pytest.raises(KeyError, match="BSNone"):
+        load_locked_cell(baselines, config="BSNone")
+
+def test_shared_network_is_compared_on_the_common_seeds(tmp_path):
+    """
+    Step 9: the shared network's locked config (best of its configs on five seeds) against the
+    flat network's phase 2 cell (ten seeds), paired on the five seeds both have.
+    """
+
+    ten_seeds = tuple(range(100, 1001, 100))
+    flat = (-540.0, -532.0, -542.0, -557.0, -538.0, -500.0, -500.0, -500.0, -500.0, -500.0)
+    shared = (-650.0, -627.0, -544.0, -673.0, -510.0)
+    make_cell(tmp_path, "P2_MAPPO_PS_SKUHetero", [("05_trainable_a", flat)], seeds=ten_seeds)
+    make_cell(tmp_path, "P3_SkuShared_SKUHetero", [
+        ("01_trainable_b", tuple(value - 50.0 for value in shared)), ("02_trainable_c", shared),
+    ])
+
+    cells = paper_cells(tmp_path, envs=SKU_SHARED_ENVS, prefixes=SKU_SHARED_PREFIXES)
+    assert set(cells) == {"SKUHetero"} and set(cells["SKUHetero"]) == {"sku_shared", "flat"}
+
+    result = gap_decomposition(cells, effects=SKU_SHARED_EFFECTS)["SKUHetero"]
+    effect = result["effects"]["shared_network"]
+    assert result["locked_configs"] == {"sku_shared": "02_trainable_c", "flat": "05_trainable_a"}
+    assert effect["n"] == 5
+    assert effect["mean_a"] == pytest.approx(sum(shared) / 5)
+    assert effect["mean_b"] == pytest.approx(sum(flat[:5]) / 5)
+    assert effect["delta"] == pytest.approx(sum(shared) / 5 - sum(flat[:5]) / 5)
+    assert result["returns"]["flat"] == pytest.approx(sum(flat) / 10)

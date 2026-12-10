@@ -30,12 +30,18 @@ on the same seeds). Its two effects split the sharing effect into
     sharing_alone = R(separate_own)    - R(sharing_control)   cost of sharing at identical settings
     settings      = R(sharing_control) - R(shared_own)        effect of the separate-policy settings
                                                                on a shared policy
+
+The check at 3x5 in phase 3 (step 9) compares the per-SKU shared network (``P3_SkuShared_<Env>``,
+three tune trials seed-evaluated on seeds 100-500) with the flat network of the phase 2 cell
+``P2_MAPPO_PS_<Env>``, paired on the seeds both have:
+
+    shared_network = R(sku_shared) - R(flat)   positive when the shared network is better
 """
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Dict, Iterable, Mapping, Tuple, Union
+from typing import Any, Dict, Iterable, Mapping, Optional, Tuple, Union
 
 import yaml
 
@@ -50,6 +56,9 @@ __all__ = [
     "PAPER_EXPERIMENT_PREFIXES",
     "SHARING_CONTROL_EFFECTS",
     "SHARING_CONTROL_PREFIXES",
+    "SKU_SHARED_ENVS",
+    "SKU_SHARED_EFFECTS",
+    "SKU_SHARED_PREFIXES",
     "network_return_factor",
     "load_locked_cell",
     "paper_cells",
@@ -87,6 +96,17 @@ SHARING_CONTROL_PREFIXES = {
     "shared_own": "P2_MAPPO_PS",
 }
 
+# Phase 3 check at 3x5 (step 9): the per-SKU shared network against the flat network of the
+# phase 2 shared-policy cell, on the two environments it ran on
+SKU_SHARED_ENVS = ("SKUHetero", "CombinedHetero")
+SKU_SHARED_EFFECTS = {
+    "shared_network": ("sku_shared", "flat"),
+}
+SKU_SHARED_PREFIXES = {
+    "sku_shared": "P3_SkuShared",
+    "flat": "P2_MAPPO_PS",
+}
+
 PathLike = Union[str, Path]
 
 
@@ -111,26 +131,35 @@ def network_return_factor(env_config_path: PathLike) -> float:
 
     return 1.0 + float(team_weight) * (int(env["n_warehouses"]) - 1)
 
-def load_locked_cell(tune_dir: PathLike) -> Dict[str, Any]:
+def load_locked_cell(tune_dir: PathLike, config: Optional[str] = None) -> Dict[str, Any]:
     """
     Reads the locked config of one cell, i.e. the config with the best mean in the cell's
     ``seed_evaluation_summary.yaml``, and converts its per-seed returns to network returns.
+    With ``config``, it reads that config instead, e.g. ``"BSPerSKU"`` of a baseline experiment
+    (``Baselines_Fixed_<Env>``), whose seed runs use the same layout as a tune experiment.
 
     Args:
         tune_dir (PathLike): Experiment directory of the cell (contains ``seed_evaluation/``): a
             tune experiment, whose seed runs sit in one folder per config
             (``seed_evaluation/<config>/<config>_Seed<N>``), or a single-mode seed evaluation, whose
             seed runs sit directly in ``seed_evaluation/<name>_Seed<N>``.
+        config (Optional[str]): Name of the config to read; None reads the best one.
 
     Returns:
         cell (Dict[str, Any]): ``locked_config`` (name), ``factor`` (see
             :func:`network_return_factor`), ``mean`` and ``per_seed`` (``{seed: network return}``).
     """
 
-    # Select the config with the best mean across seeds
+    # Select the config with the best mean across seeds, or the named one
     seed_dir = Path(tune_dir) / SEED_EVAL_SUBDIR
     summary = yaml.safe_load((seed_dir / SEED_EVAL_SUMMARY_FILENAME).read_text(encoding="utf-8"))
-    locked = max(summary["configs"], key=lambda config: config["mean"])
+    if config is None:
+        locked = max(summary["configs"], key=lambda entry: entry["mean"])
+    else:
+        named = [entry for entry in summary["configs"] if entry["name"] == config]
+        if not named:
+            raise KeyError(f"No config '{config}' in {seed_dir / SEED_EVAL_SUMMARY_FILENAME}")
+        locked = named[0]
 
     # Read the reward of the locked config from one of its seed runs (tune or single-mode layout)
     env_configs = (sorted(seed_dir.glob(f"{locked['name']}/*/env_config.yaml"))
