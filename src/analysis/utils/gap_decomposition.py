@@ -31,9 +31,11 @@ on the same seeds). Its two effects split the sharing effect into
     settings      = R(sharing_control) - R(shared_own)        effect of the separate-policy settings
                                                                on a shared policy
 
-The check at 3x5 in phase 3 (step 9) compares the per-SKU shared network (``P3_SkuShared_<Env>``,
-three tune trials seed-evaluated on seeds 100-500) with the flat network of the phase 2 cell
-``P2_MAPPO_PS_<Env>``, paired on the seeds both have:
+The check at 3x5 in phase 3 (step 9) compares the per-SKU shared network
+(``P3_SkuSharedInit_<Env>``: the actor's last layer initialised 100x smaller, three tune trials
+seed-evaluated on seeds 100-500) with the flat network of the phase 2 cell ``P2_MAPPO_PS_<Env>``,
+paired on the seeds both have. The first attempt without the small last layer
+(``P3_SkuShared_<Env>``) is not read:
 
     shared_network = R(sku_shared) - R(flat)   positive when the shared network is better
 """
@@ -103,7 +105,7 @@ SKU_SHARED_EFFECTS = {
     "shared_network": ("sku_shared", "flat"),
 }
 SKU_SHARED_PREFIXES = {
-    "sku_shared": "P3_SkuShared",
+    "sku_shared": "P3_SkuSharedInit",
     "flat": "P2_MAPPO_PS",
 }
 

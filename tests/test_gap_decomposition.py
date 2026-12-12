@@ -195,8 +195,8 @@ def test_shared_network_is_compared_on_the_common_seeds(tmp_path):
     ten_seeds = tuple(range(100, 1001, 100))
     flat = (-540.0, -532.0, -542.0, -557.0, -538.0, -500.0, -500.0, -500.0, -500.0, -500.0)
     shared = (-650.0, -627.0, -544.0, -673.0, -510.0)
-    make_cell(tmp_path, "P2_MAPPO_PS_SKUHetero", [("05_trainable_a", flat)], seeds=ten_seeds)
-    make_cell(tmp_path, "P3_SkuShared_SKUHetero", [
+    make_cell(tmp_path, f"{SKU_SHARED_PREFIXES['flat']}_SKUHetero", [("05_trainable_a", flat)], seeds=ten_seeds)
+    make_cell(tmp_path, f"{SKU_SHARED_PREFIXES['sku_shared']}_SKUHetero", [
         ("01_trainable_b", tuple(value - 50.0 for value in shared)), ("02_trainable_c", shared),
     ])
 
