@@ -7,10 +7,12 @@ from ray.rllib.utils.annotations import override
 from ray.rllib.utils.framework import try_import_torch
 from ray.rllib.utils.typing import ModuleID, TensorType
 
+from src.algorithms.learners.base_learner import BasePPOTorchLearner
+
 torch, _ = try_import_torch()
 
 
-class HystereticPPOTorchLearner(PPOTorchLearner):
+class HystereticPPOTorchLearner(BasePPOTorchLearner):
     """PPO learner with asymmetric advantage weighting for MARL stability.
 
     Downweights negative advantages by a factor ``hysteretic_beta`` so that

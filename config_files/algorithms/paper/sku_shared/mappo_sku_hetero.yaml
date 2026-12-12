@@ -7,6 +7,8 @@
 # The actor's last layer starts 100x smaller (last_layer_init_scale 0.01, added 2026-12-10): without
 # it, the untrained actor's actions were large and seed-dependent, and the first step 9 runs on
 # SKUHetero started badly and learned slowly on some seeds.
+# Step 11 runs it unchanged at 20 and 50 SKUs too, with
+# config_files/environments/sku_shared/env_sku_hetero_3WH{20,50}SKU_sku_shared.yaml.
 algorithm:
   name: mappo
   shared:

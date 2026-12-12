@@ -43,6 +43,7 @@ from ray.rllib.utils.postprocessing.value_predictions import compute_value_targe
 from ray.rllib.utils.torch_utils import explained_variance
 from ray.rllib.utils.typing import EpisodeType, ModuleID, TensorType
 
+from src.algorithms.learners.base_learner import BasePPOTorchLearner
 from src.environment.components.reward_calculator import REWARD_PER_SKU_INFO_KEY
 
 torch, nn = try_import_torch()
@@ -261,7 +262,7 @@ class PerSkuGeneralAdvantageEstimation(ConnectorV2):
         return np.stack(rows, axis=0)
 
 
-class RewardDecompositionPPOTorchLearner(PPOTorchLearner):
+class RewardDecompositionPPOTorchLearner(BasePPOTorchLearner):
     """PPO learner with a per-SKU factored surrogate and per-SKU value loss.
 
     Swaps RLlib's default scalar GAE learner-connector for the per-SKU variant and

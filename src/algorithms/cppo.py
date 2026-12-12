@@ -27,6 +27,7 @@ from ray.rllib.connectors.env_to_module import MeanStdFilter
 from ray.tune.registry import register_env
 
 from src.algorithms.base import BaseAlgorithmWrapper
+from src.algorithms.learners.base_learner import BasePPOTorchLearner
 from src.algorithms.models.rlmodules.base import ActorCriticRLModule
 from src.environment.envs.multi_env import InventoryEnvironment
 from src.environment.envs.single_env import CentralizedEnvWrapper
@@ -159,6 +160,7 @@ class CPPOWrapper(BaseAlgorithmWrapper):
             use_gae=cppo_params.use_gae,
             lambda_=cppo_params.lam,
             gamma=cppo_params.gamma,
+            learner_class=BasePPOTorchLearner,
         )
 
         # Build environment runners config for RLlib

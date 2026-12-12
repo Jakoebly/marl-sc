@@ -1,6 +1,8 @@
 # Learning-rate-only tune for the step 9 check on SKUHetero: the per-SKU shared network keeps every
 # other hyperparameter of the locked phase 2 MAPPO-PS config (P2_MAPPO_PS_SKUHetero, learning rate
 # 0.0005193) and searches the learning rate log-uniformly from one third to three times that value.
+# Step 11 uses it for all four pilot variants (flat and shared network, with and without CREDIT) at
+# 5, 20 and 50 SKUs.
 search_space:
   shared:
     learning_rate:

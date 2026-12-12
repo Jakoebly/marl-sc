@@ -15,6 +15,7 @@ import yaml
 import wandb
 from ray import tune
 from ray.air import session
+from ray.rllib.core import ALL_MODULES
 
 from src.environment.envs.multi_env import InventoryEnvironment
 from src.algorithms.registry import get_algorithm
@@ -27,6 +28,22 @@ from src.experiments.utils.experiment_utils import (
     load_and_truncate_training_metrics,
     parse_checkpoint_iteration,
     save_training_metrics,
+)
+
+# Update statistics saved per module and iteration in ``training_metrics.yaml``, as RLlib 2.52
+# reports them under ``result["learners"][<module_id>]``. RLlib logs each with ``window=1``, so
+# each holds the iteration's last minibatch update, except the largest global gradient norm of
+# all the iteration's updates (``..._global_norm_max``), which ``BasePPOTorchLearner`` adds.
+LEARNER_METRIC_KEYS = (
+    "policy_loss",
+    "vf_loss",
+    "vf_loss_unclipped",
+    "vf_explained_var",
+    "entropy",
+    "mean_kl_loss",
+    "curr_kl_coeff",
+    "gradients_default_optimizer_global_norm",
+    "gradients_default_optimizer_global_norm_max",
 )
 
 
@@ -122,10 +139,10 @@ class ExperimentRunner:
         checkpoint tracking. Periodic checkpoints and ``module_weights.pt`` are
         skipped to minimize disk I/O.
 
-        Per-iteration train/eval returns are always collected and saved to
-        ``training_metrics.yaml`` in the checkpoint directory after every
-        iteration, so a killed run can be resumed from the latest periodic
-        checkpoint with a consistent metrics log.
+        Per-iteration train/eval returns and update statistics are always
+        collected and saved to ``training_metrics.yaml`` in the checkpoint
+        directory after every iteration, so a killed run can be resumed from
+        the latest periodic checkpoint with a consistent metrics log.
 
         When ``resume_from`` points at a periodic ``checkpoint_<N>`` directory,
         the trainer state is restored and training continues from iteration
@@ -423,7 +440,9 @@ class ExperimentRunner:
 
         Returns:
             metric_entry (Dict[str, Any]): Metrics entry with ``iteration``,
-                ``train_return`` and ``eval_return``.
+                ``train_return``, ``eval_return`` and ``learners``: per module ID,
+                the update statistics in ``LEARNER_METRIC_KEYS`` as floats (None
+                where RLlib reported none).
         """
 
         # Extract train and eval returns
@@ -433,12 +452,24 @@ class ExperimentRunner:
             .get("env_runners", {})
             .get("episode_return_mean")
         )
-        
+
+        # Extract the update statistics of every module as plain floats (RLlib reports
+        # numpy scalars, which yaml.safe_load could not read back on a resume)
+        learners: Dict[str, Dict[str, Optional[float]]] = {}
+        for module_id, module_results in result.get("learners", {}).items():
+            if module_id == ALL_MODULES or not isinstance(module_results, dict):
+                continue
+            learners[module_id] = {
+                key: None if module_results.get(key) is None else float(module_results[key])
+                for key in LEARNER_METRIC_KEYS
+            }
+
         # Build metric entry
         metric_entry = {
             "iteration": iteration,
             "train_return": train_return,
             "eval_return": eval_return,
+            "learners": learners,
         }
 
         return metric_entry

@@ -12,6 +12,7 @@ from ray.rllib.env.wrappers.pettingzoo_env import ParallelPettingZooEnv
 from ray.rllib.connectors.env_to_module import MeanStdFilter
 
 from src.algorithms.base import BaseAlgorithmWrapper
+from src.algorithms.learners.base_learner import BasePPOTorchLearner
 from src.algorithms.models.rlmodules.base import ActorCriticRLModule
 from src.environment.envs.multi_env import InventoryEnvironment
 
@@ -162,6 +163,7 @@ class IPPOWrapper(BaseAlgorithmWrapper):
             use_gae=ippo_params.use_gae,
             lambda_=ippo_params.lam,
             gamma=ippo_params.gamma,
+            learner_class=BasePPOTorchLearner,
         )
         if ippo_params.hysteretic_beta is not None:
             from src.algorithms.learners.hysteretic_learner import HystereticPPOTorchLearner
