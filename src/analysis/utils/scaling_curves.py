@@ -28,6 +28,15 @@ later fell below three times the reference (``R < 3 R_ref``). At 3x5 on SKUHeter
 Paired comparisons (``pilot_effects``): per size, the difference of two variants' gaps over the
 seeds both have, ``gap(B) - gap(A)``, so a positive value means A has the smaller gap; Holm over
 all comparisons in the table.
+
+Value-cap control (after the pilot): at 50 SKUs the variants without CREDIT failed because RLlib
+caps each sample's squared value error at ``vf_clip_param`` (106), which left their critic without
+a gradient, while the CREDIT learner has no cap. The two cells without CREDIT are re-run at 50 SKUs
+with the cap off (``config_files/algorithms/paper/value_cap_control/``; single-mode seed
+evaluations ``P4C_NoValueCap_<Variant>_SKUHetero_50SKU`` on the same seeds).
+:data:`VALUE_CAP_EFFECTS` separates what the cap costs (``cap_*``: uncapped minus capped) from what
+the per-SKU credit adds once neither has a cap (``credit_*_no_cap``: CREDIT minus uncapped); pass
+``{**PILOT_PREFIXES, **VALUE_CAP_CONTROL_PREFIXES}`` to :func:`pilot_cells`.
 """
 
 from __future__ import annotations
@@ -53,6 +62,8 @@ __all__ = [
     "PILOT_PREFIXES",
     "PILOT_BASELINE_PREFIX",
     "PILOT_EFFECTS",
+    "VALUE_CAP_CONTROL_PREFIXES",
+    "VALUE_CAP_EFFECTS",
     "REFERENCE_CONFIG",
     "COLLAPSE_REACH",
     "COLLAPSE_FALL",
@@ -88,6 +99,18 @@ PILOT_EFFECTS = {
     "shared_network_credit": ("sku_shared_credit", "flat_credit"),
     "credit_flat": ("flat_credit", "flat"),
     "credit_shared": ("sku_shared_credit", "sku_shared"),
+}
+
+# Value-cap control at 50 SKUs: the cells without CREDIT with the value loss uncapped
+VALUE_CAP_CONTROL_PREFIXES = {
+    "flat_no_cap": "P4C_NoValueCap_Flat",
+    "sku_shared_no_cap": "P4C_NoValueCap_SkuShared",
+}
+VALUE_CAP_EFFECTS = {
+    "cap_flat": ("flat_no_cap", "flat"),
+    "cap_shared": ("sku_shared_no_cap", "sku_shared"),
+    "credit_flat_no_cap": ("flat_credit", "flat_no_cap"),
+    "credit_shared_no_cap": ("sku_shared_credit", "sku_shared_no_cap"),
 }
 
 # Collapse: first within 20% of the reference, later below three times the reference

@@ -1,0 +1,64 @@
+# Value-cap control for the step 11 pilot (2026-12-17): the flat network without CREDIT at 50 SKUs.
+# Exact copy of the algorithm config of the top tune trial of P4_Flat_SKUHetero_50SKU (trainable_b4d20f41_2,
+# learning rate 0.0002436) with only vf_clip_param changed from 106.23 to null, i.e. no cap on
+# the value loss, as in the CREDIT learner. In the pilot the cap clipped every sample's value error
+# at 50 SKUs, so the critic got no gradient. Run with config_files/environments/scaled/env_sku_hetero_3WH50SKU.yaml.
+algorithm:
+  name: mappo
+  shared:
+    num_iterations: 300
+    checkpoint_freq: 100
+    batch_size: 16000
+    num_epochs: 5
+    num_minibatches: 4
+    learning_rate: 0.00024359872485225773
+    num_env_runners: 2
+    num_envs_per_env_runner: 10
+    num_cpus_per_env_runner: 1
+    eval_interval: 5
+    num_eval_episodes: 20
+    evaluation_parallel_to_training: false
+  algorithm_specific:
+    use_gae: true
+    lam: 0.97
+    gamma: 0.99
+    use_kl_loss: true
+    grad_clip: 100000.0
+    entropy_coeff: 0.0018919787560621514
+    vf_loss_coeff: 0.49753967853201186
+    clip_param: 0.1
+    vf_clip_param: null
+    logstd_init: -1.0789823327931103
+    logstd_floor: -3.8936366657652868
+    obs_normalization: meanstd_custom
+    parameter_sharing: true
+    hysteretic_beta: null
+    reward_decomposition: false
+    warmstart_weights_path: null
+    actor_obs_type: local
+    critic_obs_type: global
+    networks:
+      shared_layers: null
+      actor:
+        type: mlp
+        config:
+          hidden_sizes:
+          - 128
+          - 256
+          activation: relu
+          output_activation: null
+          output_activation_mu: null
+          output_activation_sigma: null
+          output_dim: null
+      critic:
+        type: mlp
+        config:
+          hidden_sizes:
+          - 512
+          - 512
+          activation: relu
+          output_activation: null
+          output_activation_mu: null
+          output_activation_sigma: null
+          output_dim: null
+      use_mu_sigma_head: false
