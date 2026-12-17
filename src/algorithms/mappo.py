@@ -233,7 +233,7 @@ class MAPPOWrapper(BaseAlgorithmWrapper):
         self.num_iterations = shared_params.num_iterations
         self.checkpoint_freq = shared_params.checkpoint_freq
 
-        # Load warm-start weights from a previous training run if curriculum learning is enabled
+        # Load warm-start weights from a previous training run (into the learner and every env runner)
         if mappo_params.warmstart_weights_path is not None:
             from src.utils.weight_transfer import load_module_weights
 
@@ -242,10 +242,6 @@ class MAPPOWrapper(BaseAlgorithmWrapper):
 
             # Load warm-start weights
             load_module_weights(self.trainer, policy_id, mappo_params.warmstart_weights_path)
-
-            # Sync learner weights to the env runner
-            weights = self.trainer.learner_group.get_weights()
-            self.trainer.env_runner.set_weights(weights)
     
 
     

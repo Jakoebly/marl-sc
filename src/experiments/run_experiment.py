@@ -3,10 +3,13 @@ CLI entry point for running, resuming, and evaluating RL experiments.
 
 Orchestrates single-seed runs, Ray Tune hyperparameter sweeps, seed
 evaluation, and checkpoint-based evaluation via ``ExperimentRunner`` /
-``EvaluationRunner``.
+``EvaluationRunner``, and the evaluation of trained weights on another
+environment without training (``run_transfer_evaluation``).
 """
 
 import json
+import numpy as np
+import torch
 import yaml
 from argparse import Namespace
 from pathlib import Path
@@ -17,7 +20,10 @@ from ray.tune import RunConfig, CLIReporter
 
 from src.experiments.utils.args import parse_args, DEFAULT_EVAL_SEED, DEFAULT_EVAL_EPISODES
 from src.config.schema import EnvironmentConfig, AlgorithmConfig
+from src.algorithms.registry import get_algorithm
+from src.environment.envs.multi_env import InventoryEnvironment
 from src.experiments.runner import ExperimentRunner, EvaluationRunner
+from src.utils.weight_transfer import CRITIC_PREFIX, actor_transfer_problems
 from src.experiments.utils.wandb import setup_wandb
 from src.config.loader import (
     load_environment_config,
@@ -41,6 +47,8 @@ from src.experiments.utils.experiment_utils import (
     SEED_EVAL_SUBDIR,
     TUNE_BEST_TRIALS_FILENAME,
     save_run_metadata,
+    save_env_config,
+    save_algorithm_config,
     save_tune_config_to_experiment_dir,
     load_root_seed_from_metadata,
     resolve_saved_config,
@@ -239,6 +247,131 @@ def run_evaluation(
     result = runner.run()
 
     return result
+
+def run_transfer_evaluation(
+    env_config_path: str,
+    weights_path: str,
+    storage_dir: str,
+    experiment_name: str,
+    algorithm_config_path: Optional[str] = None,
+    eval_episodes: Optional[int] = None,
+    root_seed: Optional[int] = None,
+) -> Dict[str, Any]:
+    """
+    Evaluates trained weights on another environment without training, e.g. a per-SKU shared
+    policy trained on 20 SKUs run on 50 SKUs (step 12 of the paper).
+
+    Builds the source run's algorithm for the target environment with the weights as its warm
+    start (``algorithm_specific.warmstart_weights_path``), so every parameter whose shape matches
+    is copied. Every parameter that decides the actions must then hold the source value; only
+    the critic may differ, since it is not used to act. Then evaluates ``eval_episodes``
+    deterministic episodes like ``--mode evaluate`` does and writes ``eval_results_transfer.yaml``,
+    ``env_config.yaml`` and ``algorithm_config.yaml`` (with the weights path) to
+    ``storage_dir/experiment_name``.
+
+    Args:
+        env_config_path (str): Path to the target environment config.
+        weights_path (str): ``module_weights.pt`` of the source run (written at the end of every
+            non-tune run, e.g. each seed run of a seed evaluation).
+        storage_dir (str): Root directory for the output folder.
+        experiment_name (str): Name of the output folder.
+        algorithm_config_path (Optional[str]): Algorithm config of the source run. Defaults to
+            the ``algorithm_config.yaml`` next to ``weights_path``.
+        eval_episodes (Optional[int]): Number of evaluation episodes. Defaults to
+            ``DEFAULT_EVAL_EPISODES`` (100), as in the final evaluation of a seed evaluation.
+        root_seed (Optional[int]): Root seed of the evaluation episodes. Defaults to
+            ``DEFAULT_EVAL_SEED`` (123), so the episodes are those of the final evaluations of
+            the seed evaluations on the target environment.
+
+    Returns:
+        results (Dict[str, Any]): The contents of ``eval_results_transfer.yaml``.
+
+    Raises:
+        ValueError: If the observations are normalized with statistics from rollouts (these are
+            not part of the weights file), if the algorithm has more than one policy (the file
+            holds one), or if a parameter that decides the actions was not transferred.
+    """
+
+    # Resolve the source run's algorithm config and the evaluation defaults
+    weights_path = Path(weights_path)
+    if algorithm_config_path is None:
+        algorithm_config_path = str(weights_path.parent / "algorithm_config.yaml")
+    eval_episodes = DEFAULT_EVAL_EPISODES if eval_episodes is None else eval_episodes
+    root_seed = DEFAULT_EVAL_SEED if root_seed is None else root_seed
+
+    # Load the target environment and the source algorithm config, as --mode evaluate does
+    seed_manager = SeedManager(root_seed=root_seed, seed_registry=EXPERIMENT_SEEDS)
+    env_config = load_environment_config(env_config_path, seed_manager=seed_manager)
+    algorithm_config = load_algorithm_config(algorithm_config_path)
+    obs_normalization = algorithm_config.algorithm_specific.obs_normalization
+    if obs_normalization.startswith("meanstd"):
+        raise ValueError(
+            f"obs_normalization '{obs_normalization}' normalizes with statistics from rollouts, "
+            f"which {weights_path.name} does not contain; transfer needs a mode without them "
+            f"(e.g. 'demand_scaled')."
+        )
+    algorithm_config.algorithm_specific.warmstart_weights_path = str(weights_path)
+
+    # Build the algorithm for the target environment (no training seed; the warm start loads
+    # the weights into the learner and every env runner)
+    env = InventoryEnvironment(env_config)
+    algorithm = get_algorithm(
+        algorithm_config.name,
+        env,
+        algorithm_config,
+        train_seed=None,
+        eval_seed=seed_manager.get_seed_int("eval"),
+    )
+
+    # Fail if the target would not act exactly like the source
+    learner_weights = algorithm.trainer.learner_group.get_weights()
+    if len(learner_weights) != 1:
+        raise ValueError(
+            f"The algorithm has {len(learner_weights)} policies ({sorted(learner_weights)}), but "
+            f"{weights_path.name} holds one; transfer needs one policy for all agents."
+        )
+    policy_id = algorithm.policy_mapping_fn(env.agents[0])
+    source_state = torch.load(weights_path, map_location="cpu", weights_only=True)
+    problems = actor_transfer_problems(source_state, learner_weights[policy_id])
+    if problems:
+        raise ValueError(
+            f"The policy in {weights_path} does not fit the environment {env_config_path}; these "
+            f"parameters were not transferred:\n  " + "\n  ".join(problems)
+        )
+    critic_skipped = sorted(
+        key for key, value in source_state.items()
+        if key.startswith(CRITIC_PREFIX)
+        and not np.array_equal(value.numpy(), learner_weights[policy_id].get(key))
+    )
+
+    # Evaluate the transferred policy
+    metrics = algorithm.evaluate(eval_episodes=eval_episodes).get("env_runners", {})
+    results = {
+        "weights_path": str(weights_path),
+        "algorithm_config": str(algorithm_config_path),
+        "env_config": str(env_config_path),
+        "root_seed": root_seed,
+        "episode_return_mean": float(metrics.get("episode_return_mean", 0)),
+        "episode_return_min": float(metrics.get("episode_return_min", 0)),
+        "episode_return_max": float(metrics.get("episode_return_max", 0)),
+        "num_episodes": eval_episodes,
+        "critic_not_transferred": critic_skipped,
+    }
+
+    # Save the results and the configs used
+    output_dir = Path(storage_dir) / experiment_name
+    output_dir.mkdir(parents=True, exist_ok=True)
+    save_env_config(env_config, output_dir)
+    save_algorithm_config(algorithm_config, output_dir)
+    results_path = output_dir / "eval_results_transfer.yaml"
+    with open(results_path, "w", encoding="utf-8") as f:
+        yaml.dump(results, f, default_flow_style=False, sort_keys=False)
+    print(
+        f"[INFO] Transfer evaluation of {weights_path} on {env_config_path}: mean return "
+        f"{results['episode_return_mean']:.4f} over {eval_episodes} episodes -> {results_path}"
+    )
+
+    return results
 
 def run_tune_experiment(
     env_config_path: str,
@@ -855,6 +988,18 @@ def _dispatch_experiment(args: Namespace):
             experiment_name=args.experiment_name,
             tune_name=args.tune_name,
             top_k=args.top_k,
+        )
+
+    # Evaluate trained weights on another environment if mode is "transfer-eval"
+    elif args.mode == "transfer-eval":
+        run_transfer_evaluation(
+            env_config_path=args.env_config,
+            weights_path=args.weights_path,
+            storage_dir=args.storage_dir,
+            experiment_name=args.experiment_name,
+            algorithm_config_path=args.algorithm_config,
+            eval_episodes=args.eval_episodes,
+            root_seed=args.root_seed,
         )
 
 def main():

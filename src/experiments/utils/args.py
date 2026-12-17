@@ -22,10 +22,12 @@ def parse_args():
     parser.add_argument(
         "--mode",
         type=str,
-        choices=["single", "tune", "evaluate", "seed-eval"],
+        choices=["single", "tune", "evaluate", "seed-eval", "transfer-eval"],
         required=True,
         help="Experiment mode: 'single' for training, 'tune' for hyperparameter search, "
-             "'evaluate' for evaluation, 'seed-eval' for multi-seed evaluation"
+             "'evaluate' for evaluation, 'seed-eval' for multi-seed evaluation, "
+             "'transfer-eval' for evaluating trained weights on another environment "
+             "(e.g. a larger catalogue) without training"
     )
 
     # ----- Config paths args -----
@@ -141,6 +143,18 @@ def parse_args():
         help="Generate visualization plots from manual rollout (evaluate mode only)"
     )
 
+    # ----- Transfer evaluation args -----
+    parser.add_argument(
+        "--weights-path",
+        type=str,
+        help="Transfer-eval mode: module_weights.pt of the source run. Its algorithm config is "
+             "the algorithm_config.yaml next to it unless --algorithm-config is given; "
+             "--env-config is the target environment. --root-seed sets the evaluation "
+             f"episodes (default {DEFAULT_EVAL_SEED}, the seed evaluations' eval seed) and "
+             f"--eval-episodes their number (default {DEFAULT_EVAL_EPISODES}); results go to "
+             "<storage-dir>/<experiment-name>/eval_results_transfer.yaml."
+    )
+
     # ----- Seed evaluation args -----
     parser.add_argument(
         "--n-seeds",
@@ -220,14 +234,18 @@ def validate_args(args: Namespace):
     is_resume = args.resume_from is not None
     is_tune_resume = args.mode == "tune" and is_resume
 
-    # Validate that 'eval-seed' is not used with mode 'evaluate' where the
+    # Validate that 'eval-seed' is not used with modes 'evaluate' and 'transfer-eval' where the
     # eval seed is set directly via 'root-seed'. It is allowed in mode 'single'
     # since the parallel seed-eval SLURM path invokes per-seed workers with mode 'single'.
-    if args.eval_seed is not None and args.mode == "evaluate":
+    if args.eval_seed is not None and args.mode in ("evaluate", "transfer-eval"):
         raise ValueError(
-            f"--eval-seed is not valid for --mode evaluate. "
+            f"--eval-seed is not valid for --mode {args.mode}. "
             f"Use --root-seed to control the eval episode set."
         )
+
+    # Validate that 'weights-path' is only used with mode 'transfer-eval'
+    if args.weights_path is not None and args.mode != "transfer-eval":
+        raise ValueError("--weights-path is only valid for --mode transfer-eval")
 
     # Set default eval_seed in tune / seed-eval modes. Tune resume keeps None so
     # resume_tune_experiment can recover the value stored in params.json.
@@ -294,5 +312,14 @@ def validate_args(args: Namespace):
                 "--env-config and --algorithm-config must be provided together "
                 "(or both omitted to resolve them from the saved experiment dir)."
             )
+
+    # Mode 'transfer-eval' requires the source weights, the target environment and an output name
+    elif args.mode == "transfer-eval":
+        if not args.weights_path:
+            raise ValueError("--weights-path is required for transfer-eval")
+        if not args.env_config:
+            raise ValueError("--env-config (the target environment) is required for transfer-eval")
+        if not args.experiment_name:
+            raise ValueError("--experiment-name is required for transfer-eval")
 
     return args

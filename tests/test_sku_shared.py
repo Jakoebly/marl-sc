@@ -5,8 +5,6 @@ catalogue size load into a network for another size. Catalogues of 20, 50 and 10
 SKUHetero with its five SKUs repeated.
 """
 
-from types import SimpleNamespace
-
 import numpy as np
 import pytest
 import torch
@@ -17,7 +15,6 @@ from src.algorithms.models.rlmodules.base import ActorCriticRLModule
 from src.config.loader import load_algorithm_config, load_feature_config, load_yaml, validate_config
 from src.config.schema import ActorCriticConfig, EnvironmentConfig
 from src.environment.envs.multi_env import InventoryEnvironment
-from src.utils.weight_transfer import load_module_weights
 
 SKU_HETERO_ENV = "config_files/environments/env_sku_hetero_3WH5SKU.yaml"
 SKU_SHARED_FEATURES = "config_files/features/paper/feature_config_sku_shared.yaml"
@@ -201,11 +198,11 @@ def test_small_last_layer_starts_every_sku_near_zero():
     assert params.critic.config.last_layer_init_scale == 1.0
 
 
-def test_weights_move_between_catalogue_sizes(tmp_path):
+def test_weights_move_between_catalogue_sizes():
     """
     A module trained at 20 SKUs loads into a module for 50 SKUs without missing, unexpected or
-    mismatched keys, both as a state dict and through ``load_module_weights``, which the warm start
-    (and the transfer test of step 12) uses.
+    mismatched keys. The warm start that the transfer evaluation of step 12 uses is checked on
+    built algorithms in ``tests/test_transfer_eval.py``.
     """
 
     small = build_module(catalogue_env(20))
@@ -213,13 +210,8 @@ def test_weights_move_between_catalogue_sizes(tmp_path):
 
     result = large.load_state_dict(small.state_dict(), strict=True)
     assert not result.missing_keys and not result.unexpected_keys
-
-    weights_path = tmp_path / "module_weights.pt"
-    torch.save(small.state_dict(), weights_path)  # what export_module_weights writes
-    trainer = SimpleNamespace(get_module=lambda module_id: large)
-    loaded = load_module_weights(trainer, "shared_policy", str(weights_path))
-    assert loaded["skipped"] == []
-    assert len(loaded["loaded"]) == len(small.state_dict())
+    for key, value in small.state_dict().items():
+        assert torch.equal(large.state_dict()[key], value), key
 
 
 def test_invalid_uses_are_rejected():

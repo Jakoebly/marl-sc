@@ -238,12 +238,10 @@ class IPPOWrapper(BaseAlgorithmWrapper):
         self.num_iterations = shared_params.num_iterations
         self.checkpoint_freq = shared_params.checkpoint_freq
 
-        # Load warm-start weights from a previous training run if curriculum learning is enabled
+        # Load warm-start weights from a previous training run (into the learner and every env runner)
         if ippo_params.warmstart_weights_path is not None:
             from src.utils.weight_transfer import load_module_weights
             policy_id = "shared_policy" if self.parameter_sharing else list(module_specs.keys())[0]
             load_module_weights(self.trainer, policy_id, ippo_params.warmstart_weights_path)
-            weights = self.trainer.learner_group.get_weights()
-            self.trainer.env_runner.set_weights(weights)
 
 

@@ -68,7 +68,7 @@ marl-sc/
 │   │   ├── context.py          #   EnvironmentContext shared by components
 │   │   └── registry.py         #   Five string-keyed component registries
 │   ├── experiments/            # CLIs, runners, tune + seed-eval orchestration
-│   │   ├── run_experiment.py   #   RL CLI (train / tune / evaluate / seed-eval)
+│   │   ├── run_experiment.py   #   RL CLI (train / tune / evaluate / seed-eval / transfer-eval)
 │   │   ├── run_baselines.py    #   Non-RL baseline CLI
 │   │   ├── runner.py           #   ExperimentRunner / EvaluationRunner
 │   │   └── utils/              #   arg parsing, seed-eval, ray-tune, experiment I/O
@@ -128,12 +128,13 @@ Supported modes via `--mode` argument:
 | `tune` | Ray Tune hyperparameter sweep over a search-space YAML. |
 | `evaluate` | Load a checkpoint and run deterministic rollouts (optionally with plots). |
 | `seed-eval` | Train + benchmark one config (or top-K tune trials) across several seeds. |
+| `transfer-eval` | Run a trained policy (`module_weights.pt`) on another environment, e.g. a larger catalogue, without training. |
 
 **Common arguments**
 
 | Argument | Meaning |
 |---|---|
-| `--mode {single,tune,evaluate,seed-eval}` | Required, see above. |
+| `--mode {single,tune,evaluate,seed-eval,transfer-eval}` | Required, see above. |
 | `--env-config PATH` | Environment YAML. Required for new `single`/`tune` runs. |
 | `--algorithm-config PATH` | Algorithm YAML. Required for new `single`/`tune` runs. |
 | `--storage-dir PATH` | Output root (default `./experiment_outputs`). |
@@ -152,8 +153,9 @@ Supported modes via `--mode` argument:
 | `--top-k INT` | `tune`, `seed-eval` | Top trials to save / seed-evaluate (default 10). |
 | `--checkpoint-dir PATH` | `evaluate` | Evaluate a specific checkpoint (exclusive with `--experiment-name`). |
 | `--checkpoint-number N` | `evaluate` | Pick `checkpoint_N` under a named run (default: `final` → `best` → latest). |
-| `--eval-episodes INT` | `evaluate`, `seed-eval` | Rollout episode count. |
+| `--eval-episodes INT` | `evaluate`, `seed-eval`, `transfer-eval` | Rollout episode count (`transfer-eval`: default 100). |
 | `--visualize` | `evaluate` | Save per-episode rollout plots. |
+| `--weights-path PATH` | `transfer-eval` | `module_weights.pt` of the source run; its `algorithm_config.yaml` is read from the same folder unless `--algorithm-config` is given, and `--env-config` is the target environment. The evaluation seed is `--root-seed` (default 123). Every parameter outside the critic must transfer, or the run fails; results go to `eval_results_transfer.yaml`. |
 | `--n-seeds INT` | `seed-eval` | Number of seeds (default 5; seeds are 100, 200, …). |
 | `--tune-name NAME` | `seed-eval` | Seed-evaluate the top-K trials of a finished tune run. |
 | `--eval-seed INT` | `tune`, `seed-eval`, `single` | Held-out root seed for benchmark eval (default 123). |
@@ -195,6 +197,14 @@ python src/experiments/run_experiment.py \
   --env-config config_files/environments/env_sku_hetero_3WH5SKU.yaml \
   --algorithm-config config_files/algorithms/algorithms_E2/A4/mappo_ps_sku_hetero_A4_E2.yaml \
   --n-seeds 5 --storage-dir experiment_outputs/Runs
+
+# 5) Run a per-SKU shared policy trained on 20 SKUs on the 50-SKU environment (no training)
+python src/experiments/run_experiment.py \
+  --mode transfer-eval \
+  --weights-path experiment_outputs/Paper/P4_SkuShared_SKUHetero_20SKU/seed_evaluation/01_trainable_f0dcd055_1/01_trainable_f0dcd055_1_Seed100/module_weights.pt \
+  --env-config config_files/environments/sku_shared/env_sku_hetero_3WH50SKU_sku_shared.yaml \
+  --storage-dir experiment_outputs/Paper/P4_Transfer_SkuShared_SKUHetero_20to50SKU \
+  --experiment-name 01_trainable_f0dcd055_1_Seed100
 ```
 
 ### 4.2 Baseline CLI (`src/experiments/run_baselines.py`)
